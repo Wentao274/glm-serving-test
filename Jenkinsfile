@@ -8,12 +8,13 @@ pipeline {
     }
 
     parameters {
+        choice(name: 'SUITE', choices: ['engineering', 'cache_ttl'], description: '测试套件：engineering=功能兼容性验收（四）/ cache_ttl=缓存基线验收（三、命中率+TTL）')
         string(name: 'TESTER', defaultValue: 'liwt', description: '测试人员名称（必填）')
         string(name: 'MODEL', defaultValue: 'glm-5.3', description: '被测供应商模型名（必填，即 /v1/models 返回的 id 或供应商约定名）')
         string(name: 'BASE_URL', defaultValue: 'https://vendor.example.com', description: '供应商 API 根地址（必填，可不带 /v1，流水线自动拼接）')
         password(name: 'API_KEY', defaultValue: '', description: '供应商 API Key（必填）')
 
-        // ---------------- 工程验收参数 ----------------
+        // ---------------- 工程验收参数（SUITE=engineering 时生效） ----------------
         string(name: 'ENG_FILTER', defaultValue: '', description: 'pytest -k 过滤表达式（空=全量），如 "test_07"、"test_05 or test_06"')
         booleanParam(name: 'VENDOR_INCLUDE_HEAVY', defaultValue: false, description: '供应商侧：运行重负载用例（#10 完整 1 小时流式保活验证）')
         booleanParam(name: 'OFFICIAL_INCLUDE_HEAVY', defaultValue: false, description: '官方侧：运行重负载用例（不开启则官方侧 heavy 用例标记为 SKIPPED 跳过）')
@@ -22,6 +23,14 @@ pipeline {
         string(name: 'OFFICIAL_MODEL', defaultValue: '', description: '官方模型名（可选）')
         booleanParam(name: 'COMPARE_OFFICIAL', defaultValue: false, description: '开启后全量用例在官方渠道再跑一遍并逐用例对比（默认不比对；需配置 OFFICIAL_*）')
         string(name: 'COMPARE_FILTER', defaultValue: '', description: '对比模式的用例范围（-k 表达式，空=全量；设置后两侧均按此范围执行。示例："test_05 or test_07" 只对比流式计量与工具调用）')
+
+        // ---------------- 缓存基线参数（SUITE=cache_ttl 时生效） ----------------
+        string(name: 'CACHE_FILTER', defaultValue: '', description: 'pytest -k 过滤表达式（空=全量），如 "cache_01"、"cache_01 or cache_02"')
+        booleanParam(name: 'CACHE_INCLUDE_HEAVY', defaultValue: false, description: '运行 CACHE-03 TTL 600s 基线参考验证（挂起约 10 分钟；不开启则该用例 SKIPPED）')
+        string(name: 'CACHE_WARM_TOKENS', defaultValue: '70000', description: 'warm prompt 目标 tokens 规模（默认 70000）')
+        string(name: 'CACHE_PROBE_DELAY', defaultValue: '30', description: 'warm 后 probe 前等待秒数（文档步骤②，默认 30）')
+        string(name: 'CACHE_TTL_INTERVAL', defaultValue: '60', description: 'CACHE-02 TTL 间隔秒数（达标线 ≥60s，默认 60）')
+        string(name: 'CACHE_TTL_FULL_INTERVAL', defaultValue: '600', description: 'CACHE-03 TTL 间隔秒数（基线参考 600s，默认 600）')
 
         // ---------------- 通用 ----------------
         string(name: 'DESCRIPTION', defaultValue: '', description: '被测服务的描述信息（仅用于邮件展示）')
@@ -33,8 +42,8 @@ pipeline {
         SSH_CREDENTIALS = 'HOST_SSH_KEY'
         REMOTE_HOST = '10.201.132.50'
         REMOTE_USER = 'root'
-        // 报告输出分层：builds/engineering/<tester>/<model>/<build号>/
-        BUILD_OUTPUT_DIR = "builds/engineering/${params.TESTER}/${params.MODEL.replaceAll('[^A-Za-z0-9._-]', '_')}/${BUILD_NUMBER}"
+        // 报告输出分层：builds/<suite>/<tester>/<model>/<build号>/
+        BUILD_OUTPUT_DIR = "builds/${params.SUITE}/${params.TESTER}/${params.MODEL.replaceAll('[^A-Za-z0-9._-]', '_')}/${BUILD_NUMBER}"
         // BASE_URL 版本感知归一化（见文件底部 normalizeBaseUrl）
         BASE_URL_V1 = "${normalizeBaseUrl(params.BASE_URL)}"
     }
@@ -54,17 +63,28 @@ pipeline {
                     }
                     validateKExpr('ENG_FILTER', params.ENG_FILTER)
                     validateKExpr('COMPARE_FILTER', params.COMPARE_FILTER)
+                    validateKExpr('CACHE_FILTER', params.CACHE_FILTER)
+                    def suiteLabel = (params.SUITE == 'cache_ttl') ? 'GLM-5.3 缓存基线验收' : 'GLM-5.3 功能兼容性验收'
                     println("========================================")
-                    println("=== GLM-5.3 功能兼容性验收测试参数 ===")
+                    println("=== ${suiteLabel}测试参数 ===")
                     println("========================================")
+                    println("测试套件:     ${params.SUITE}")
                     println("测试人员:     ${params.TESTER}")
                     println("模型名称:     ${params.MODEL}")
                     println("BASE_URL:     ${params.BASE_URL}  (→ ${env.BASE_URL_V1})")
-                    println("用例过滤:     ${params.ENG_FILTER ?: '(全量)'}")
-                    println("供应商重负载: ${params.VENDOR_INCLUDE_HEAVY}")
-                    println("官方重负载:   ${params.OFFICIAL_INCLUDE_HEAVY}")
-                    println("官方对照:     ${params.OFFICIAL_BASE_URL ? params.OFFICIAL_BASE_URL : '(不启用)'}")
-                    println("官方双跑对比: ${params.COMPARE_OFFICIAL ? "开启（范围: ${params.COMPARE_FILTER ?: '(全量)'}）" : '关闭'}")
+                    if (params.SUITE == 'cache_ttl') {
+                        println("用例过滤:     ${params.CACHE_FILTER ?: '(全量)'}")
+                        println("TTL 600s:   ${params.CACHE_INCLUDE_HEAVY}")
+                        println("Warm 规模:    ${params.CACHE_WARM_TOKENS} tokens")
+                        println("Probe 等待:   ${params.CACHE_PROBE_DELAY}s")
+                        println("TTL 间隔:     ${params.CACHE_TTL_INTERVAL}s / 基线参考 ${params.CACHE_TTL_FULL_INTERVAL}s")
+                    } else {
+                        println("用例过滤:     ${params.ENG_FILTER ?: '(全量)'}")
+                        println("供应商重负载: ${params.VENDOR_INCLUDE_HEAVY}")
+                        println("官方重负载:   ${params.OFFICIAL_INCLUDE_HEAVY}")
+                        println("官方对照:     ${params.OFFICIAL_BASE_URL ? params.OFFICIAL_BASE_URL : '(不启用)'}")
+                        println("官方双跑对比: ${params.COMPARE_OFFICIAL ? "开启（范围: ${params.COMPARE_FILTER ?: '(全量)'}）" : '关闭'}")
+                    }
                     println("服务描述:     ${params.DESCRIPTION ?: '(无)'}")
                     println("邮件接收者:   ${params.RECIPIENTS}")
                     println("工作目录:     ${params.WORK_DIR}")
@@ -204,7 +224,7 @@ ENDSSH"""
 
         stage('运行功能兼容性验收') {
             when {
-                expression { env.CONNECTIVITY_FAILED != 'true' }
+                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'engineering' }
             }
             steps {
                 script {
@@ -239,9 +259,45 @@ ENDSSH"""
             }
         }
 
+        stage('运行缓存基线验收') {
+            when {
+                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'cache_ttl' }
+            }
+            steps {
+                script {
+                    def apiKey = params.API_KEY?.toString()?.trim()
+                    if (!apiKey) { apiKey = 'EMPTY' }
+                    sshagent(credentials: ["${SSH_CREDENTIALS}"]) {
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                            sh """
+ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} << 'ENDSSH'
+set -e
+cd ${params.WORK_DIR}
+mkdir -p ${BUILD_OUTPUT_DIR}
+
+export SUITE="cache_ttl"
+export KST_BASE_URL="${env.BASE_URL_V1}"
+export KST_API_KEY="${apiKey}"
+export KST_MODEL="${params.MODEL}"
+export KST_OUT_DIR="${params.WORK_DIR}/${BUILD_OUTPUT_DIR}"
+export CACHE_FILTER="${params.CACHE_FILTER}"
+export CACHE_INCLUDE_HEAVY="${params.CACHE_INCLUDE_HEAVY}"
+export CACHE_WARM_TOKENS="${params.CACHE_WARM_TOKENS}"
+export CACHE_PROBE_DELAY="${params.CACHE_PROBE_DELAY}"
+export CACHE_TTL_INTERVAL="${params.CACHE_TTL_INTERVAL}"
+export CACHE_TTL_FULL_INTERVAL="${params.CACHE_TTL_FULL_INTERVAL}"
+
+bash scripts/run_suite.sh
+ENDSSH"""
+                        }
+                    }
+                }
+            }
+        }
+
         stage('官方渠道对比执行') {
             when {
-                expression { env.CONNECTIVITY_FAILED != 'true' && params.COMPARE_OFFICIAL }
+                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'engineering' && params.COMPARE_OFFICIAL }
             }
             steps {
                 script {
@@ -347,7 +403,10 @@ fi
                             }
                         }
                         def compareSection = ''
-                        if (!cmp && params.COMPARE_OFFICIAL) {
+                        if (params.SUITE != 'engineering') {
+                            // cache_ttl 套件不与官方比对
+                            compareSection = ''
+                        } else if (!cmp && params.COMPARE_OFFICIAL) {
                             // 显式说明官方对比缺失原因，便于排查（不再静默省略）
                             def reason = !params.OFFICIAL_BASE_URL?.trim() ? '未配置 OFFICIAL_BASE_URL'
                                 : !params.OFFICIAL_API_KEY?.toString()?.trim() ? '未配置 OFFICIAL_API_KEY'
@@ -376,7 +435,7 @@ fi
 <p>逐用例对比见附件 <strong>*_compare_*.html</strong>；两侧完整报告见附件（供应商 对比报告 *_compare_*.html）。</p>"""
                         }
 
-                        def reportFile = sh(script: "ls reports/${BUILD_NUMBER}/engineering_*/*_report_*.html 2>/dev/null | head -1", returnStdout: true).trim()
+                        def reportFile = sh(script: "ls reports/${BUILD_NUMBER}/${params.SUITE}_*/*_report_*.html 2>/dev/null | head -1", returnStdout: true).trim()
 
                         def fallbackStyle = "body { font-family: 'Segoe UI', 'Microsoft YaHei', Arial, sans-serif; margin: 0 auto; max-width: 1080px; padding: 20px 32px; color: #1f2937; background: #eef1f6; font-size: 14px; line-height: 1.7; }\ntable { border-collapse: collapse; width: 100%; margin: 14px 0 18px; background: #ffffff; font-size: 13px; border: 1px solid #d8dfeb; }\nth { background: #e3edfc; color: #1e3a8a; font-weight: 600; }\nth, td { border: 1px solid #d8dfeb; padding: 6px 12px; text-align: left; vertical-align: top; }\n.email-footer { margin-top: 24px; padding: 12px 15px; background-color: #f9f9f9; border-radius: 3px; color: #666; font-size: 12px; }"
 
@@ -384,6 +443,21 @@ fi
                         def resultLabel = connectivityFailed ? '连通性预检未通过' : (stats.result ?: (currentBuild.currentResult == 'SUCCESS' ? 'PASS' : 'FAIL'))
                         def rateLabel = stats.rate ? "${stats.rate}%" : 'N/A'
                         def bannerColor = (resultLabel == 'PASS') ? '#4CAF50' : '#f44336'
+                        def isCache = (params.SUITE == 'cache_ttl')
+                        def suiteLabel = isCache ? '缓存基线验收 (cache_ttl)' : '功能兼容性验收 (engineering)'
+                        def subjectLabel = isCache ? 'GLM-5.3缓存基线验收' : 'GLM-5.3功能兼容性验收'
+                        def filterRow = isCache
+                            ? "<tr><th>用例过滤</th><td>${params.CACHE_FILTER ?: '(全量)'}</td></tr>"
+                            : "<tr><th>用例过滤</th><td>${params.ENG_FILTER ?: '(全量)'}</td></tr>"
+                        def heavyRow = isCache
+                            ? "<tr><th>TTL 600s 基线参考用例</th><td>${params.CACHE_INCLUDE_HEAVY ? '执行' : '跳过（CACHE-03 SKIPPED）'}</td></tr>"
+                            : "<tr><th>重负载用例</th><td>供应商: ${params.VENDOR_INCLUDE_HEAVY} / 官方: ${params.OFFICIAL_INCLUDE_HEAVY}</td></tr>"
+                        def cacheParamRow = isCache
+                            ? "<tr><th>缓存测试参数</th><td>warm=${params.CACHE_WARM_TOKENS} tokens / probe 等待=${params.CACHE_PROBE_DELAY}s / TTL 间隔=${params.CACHE_TTL_INTERVAL}s / 基线参考=${params.CACHE_TTL_FULL_INTERVAL}s</td></tr>"
+                            : ''
+                        def baselineRow = (isCache && stats.baselinetotal)
+                            ? "<tr><th>基线满足</th><td>${stats.baselinemet}/${stats.baselinetotal} 项满足（命中率 ≥80% / TTL ≥60s 仍命中）</td></tr>"
+                            : ''
 
                         def emailBody = """
 <html>
@@ -395,7 +469,7 @@ ${fallbackStyle}
 </head>
 <body>
 <div style="background-color: ${bannerColor}; color: white; padding: 18px 20px; border-radius: 5px 5px 0 0; margin-bottom: 10px;">
-    <h2 style="margin: 0;">GLM-5.3 功能兼容性验收报告 - 构建 #${BUILD_NUMBER}</h2>
+    <h2 style="margin: 0;">${subjectLabel}报告 - 构建 #${BUILD_NUMBER}</h2>
 </div>
 ${connectivityFailed ? '<div style="background-color: #d32f2f; color: white; padding: 12px 15px; border-radius: 4px; margin-bottom: 12px;"><strong>API 连通性预检未通过</strong>：本次构建未执行测试，请检查 BASE_URL / API_KEY，详见构建日志。</div>' : ''}
 ${gitSyncFailed ? "<div style='background-color: #ff9800; color: white; padding: 12px 15px; border-radius: 4px; margin-bottom: 12px;'><strong>git pull 同步失败</strong>：本次测试基于旧代码 ${codeVer.githash} 执行（同步前 ${codeVer.gitbefore}），结果按旧代码口径，请知悉。</div>" : ''}
@@ -403,15 +477,17 @@ ${gitSyncFailed ? "<div style='background-color: #ff9800; color: white; padding:
 <table>
     <tr><th>构建编号</th><td>#${BUILD_NUMBER}</td></tr>
     <tr><th>测试人员</th><td>${params.TESTER}</td></tr>
-    <tr><th>测试套件</th><td>功能兼容性验收 (engineering)</td></tr>
+    <tr><th>测试套件</th><td>${suiteLabel}</td></tr>
     <tr><th>模型名称</th><td>${params.MODEL}</td></tr>
     <tr><th>API 地址</th><td>${params.BASE_URL}</td></tr>
     <tr><th>服务描述</th><td>${params.DESCRIPTION ?: '(无)'}</td></tr>
-    <tr><th>用例过滤</th><td>${params.ENG_FILTER ?: '(全量)'}</td></tr>
-    <tr><th>重负载用例</th><td>供应商: ${params.VENDOR_INCLUDE_HEAVY} / 官方: ${params.OFFICIAL_INCLUDE_HEAVY}</td></tr>
+    ${filterRow}
+    ${heavyRow}
+    ${cacheParamRow}
     <tr><th>用例总数</th><td>${stats.total ?: 'N/A'}</td></tr>
     <tr><th>通过 / 失败</th><td>${stats.passed ?: 'N/A'} / ${stats.failed ?: 'N/A'}</td></tr>
     <tr><th>跳过 / 错误</th><td>${stats.skipped ?: 'N/A'} / ${stats.errors ?: 'N/A'}</td></tr>
+    ${baselineRow}
     <tr><th>测试代码版本</th><td>${codeVer.githash ?: 'N/A'}${codeVer.gitsync ? "（git pull: ${codeVer.gitsync}）" : ''}</td></tr>
     <tr><th>通过率</th><td>${rateLabel}</td></tr>
     <tr><th>测试结果</th><td style="color: ${bannerColor}; font-weight: bold;">${resultLabel}</td></tr>
@@ -429,13 +505,15 @@ ${reportFile && fileExists(reportFile) ? '<p>详细测试报告（原始 HTML �
                         // 因此官方/对比附件直接加入模式，不做 fileExists 守卫
                         def attachPatterns = []
                         if (reportFile && fileExists(reportFile)) {
-                            attachPatterns.add("reports/${BUILD_NUMBER}/engineering_*/*_report_*.html")
+                            attachPatterns.add("reports/${BUILD_NUMBER}/${params.SUITE}_*/*_report_*.html")
                         }
-                        attachPatterns.add("reports/${BUILD_NUMBER}/official/engineering_*/*_report_*.html")
-                        attachPatterns.add("reports/${BUILD_NUMBER}/*_compare_*.html")
+                        if (!isCache) {
+                            attachPatterns.add("reports/${BUILD_NUMBER}/official/engineering_*/*_report_*.html")
+                            attachPatterns.add("reports/${BUILD_NUMBER}/*_compare_*.html")
+                        }
 
                         emailext(
-                            subject: "[GLM-5.3功能兼容性验收] ${params.MODEL} - 构建 #${BUILD_NUMBER} - ${resultLabel}${rateLabel != 'N/A' ? " (通过率 ${rateLabel})" : ''}",
+                            subject: "[${subjectLabel}] ${params.MODEL} - 构建 #${BUILD_NUMBER} - ${resultLabel}${rateLabel != 'N/A' ? " (通过率 ${rateLabel})" : ''}",
                             body: emailBody,
                             to: "${params.RECIPIENTS}",
                             mimeType: 'text/html',
@@ -451,7 +529,7 @@ ${reportFile && fileExists(reportFile) ? '<p>详细测试报告（原始 HTML �
                 sshagent(credentials: ["${SSH_CREDENTIALS}"]) {
                     sh """
 ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} << 'ENDSSH'
-cd ${params.WORK_DIR}/builds/engineering/${params.TESTER} 2>/dev/null || exit 0
+cd ${params.WORK_DIR}/builds/${params.SUITE}/${params.TESTER} 2>/dev/null || exit 0
 # 目录层级 <model>/<build号>/：每个模型目录内只保留最近 20 个构建
 for MODEL_DIR in */ ; do
     if [ -d "\$MODEL_DIR" ]; then

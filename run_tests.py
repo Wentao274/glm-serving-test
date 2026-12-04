@@ -1,9 +1,11 @@
 #!/usr/bin/env python
-"""GLM-5.3 供应商自测基线 — 功能兼容性验收测试主入口。
+"""GLM-5.3 供应商自测基线 — 测试主入口（功能兼容性验收 / 缓存基线验收）。
 
 用法：
     python run_tests.py engineering [pytest 参数...]
     python run_tests.py engineering --base-url https://vendor.example.com/v1 \
+        --api-key sk-xxx --model glm-5.3
+    python run_tests.py cache_ttl --base-url https://vendor.example.com/v1 \
         --api-key sk-xxx --model glm-5.3
     python run_tests.py engineering -k test_07 -x
 """
@@ -20,6 +22,7 @@ ROOT = Path(__file__).resolve().parent
 
 SUITES = {
     "engineering": "engineering/tests",
+    "cache_ttl": "cache_ttl/tests",
 }
 
 

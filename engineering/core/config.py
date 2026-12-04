@@ -51,7 +51,8 @@ def from_pytest_config(config) -> Settings:
     """从 pytest 配置构造 Settings，环境变量作为回退。"""
 
     def opt(name: str, env: str, default=None):
-        val = config.getoption(name)
+        # 带默认 None 的 getoption：套件未注册该选项时（如 cache_ttl 无 --official-*）回退环境变量
+        val = config.getoption(name, None)
         if val is not None:
             return val
         return os.environ.get(env, default)

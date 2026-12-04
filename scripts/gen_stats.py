@@ -5,6 +5,8 @@
     python scripts/gen_stats.py <out_dir> <suite> <exit_code>
 
 - engineering：读取 <out_dir>/engineering_*/report_data.json（取最新）的 summary；
+- cache_ttl：读取 <out_dir>/cache_ttl_*/report_data.json（取最新）的 summary，
+  另统计基线满足项数（baselinemet/baselinetotal，键名不含下划线以兼容 Jenkins 解析）；
 - stress：读取 <out_dir>/stress_*/summary.json（取最新）的判定结果；
 - RESULT 以测试进程退出码为准（0=PASS，非 0=FAIL）。
 """
@@ -43,6 +45,34 @@ def stats_engineering(out_dir: str) -> dict:
     }
 
 
+def stats_cache_ttl(out_dir: str) -> dict:
+    path = latest(os.path.join(out_dir, "cache_ttl_*", "report_data.json"))
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    summary = data["summary"]
+    total = summary.get("total", 0)
+    passed = summary.get("passed", 0)
+    rate = round(passed / total * 100, 2) if total else 0.0
+    # 基线满足统计：仅计入实际执行的用例（skipped 不算，如 heavy 未开启的 CACHE-03）
+    judged = [
+        r for r in data.get("records", [])
+        if r.get("outcome") != "skipped" and (r.get("extra") or {}).get("baseline_judgment")
+    ]
+    met = sum(1 for r in judged if r["extra"]["baseline_judgment"].get("met"))
+    return {
+        "total": total,
+        "passed": passed,
+        "failed": summary.get("failed", 0),
+        "skipped": summary.get("skipped", 0),
+        "errors": summary.get("error", 0),
+        "rate": rate,
+        "baselinemet": met,
+        "baselinetotal": len(judged),
+    }
+
+
 def stats_stress(out_dir: str) -> dict:
     path = latest(os.path.join(out_dir, "stress_*", "summary.json"))
     if not path:
@@ -66,7 +96,12 @@ def stats_stress(out_dir: str) -> dict:
 
 def main() -> int:
     out_dir, suite, exit_code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    stats = stats_engineering(out_dir) if suite == "engineering" else stats_stress(out_dir)
+    if suite == "engineering":
+        stats = stats_engineering(out_dir)
+    elif suite == "cache_ttl":
+        stats = stats_cache_ttl(out_dir)
+    else:
+        stats = stats_stress(out_dir)
     stats["result"] = "PASS" if exit_code == 0 else "FAIL"
     stats["suite"] = suite
 

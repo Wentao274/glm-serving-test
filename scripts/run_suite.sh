@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# 测试套件执行入口（Jenkins 与本地共用，仅 engineering）。
+# 测试套件执行入口（Jenkins 与本地共用，支持 engineering / cache_ttl）。
 #
 # 必需环境变量：SUITE / KST_BASE_URL / KST_API_KEY / KST_MODEL / KST_OUT_DIR
-# 可选：ENG_FILTER / ENG_INCLUDE_HEAVY / OFFICIAL_BASE_URL / OFFICIAL_API_KEY / OFFICIAL_MODEL
+# engineering 可选：ENG_FILTER / ENG_INCLUDE_HEAVY / OFFICIAL_BASE_URL / OFFICIAL_API_KEY / OFFICIAL_MODEL
+# cache_ttl  可选：CACHE_FILTER / CACHE_INCLUDE_HEAVY / CACHE_WARM_TOKENS / CACHE_PROBE_DELAY
+#                   / CACHE_TTL_INTERVAL / CACHE_TTL_FULL_INTERVAL
 set -u
 cd "$(dirname "$0")/.."
 
@@ -28,28 +30,49 @@ fi
 : "${KST_OUT_DIR:?missing KST_OUT_DIR}"
 mkdir -p "${KST_OUT_DIR}"
 
-if [ "${SUITE}" != "engineering" ]; then
-    echo "未知 SUITE: ${SUITE}（本仓库仅支持 engineering）" >&2
+if [ "${SUITE}" != "engineering" ] && [ "${SUITE}" != "cache_ttl" ]; then
+    echo "未知 SUITE: ${SUITE}（本仓库支持 engineering / cache_ttl）" >&2
     exit 2
 fi
 
 ARGS=(--base-url "${KST_BASE_URL}" --api-key "${KST_API_KEY}" --model "${KST_MODEL}"
       --report-dir "${KST_OUT_DIR}")
 
-if [ -n "${ENG_FILTER:-}" ]; then
-    ARGS=(-k "${ENG_FILTER}" "${ARGS[@]}")
-fi
-if [ "${ENG_INCLUDE_HEAVY:-false}" = "true" ]; then
-    ARGS+=(--include-heavy)
-fi
-if [ -n "${OFFICIAL_BASE_URL:-}" ]; then
-    ARGS+=(--official-base-url "${OFFICIAL_BASE_URL}")
-fi
-if [ -n "${OFFICIAL_API_KEY:-}" ]; then
-    ARGS+=(--official-api-key "${OFFICIAL_API_KEY}")
-fi
-if [ -n "${OFFICIAL_MODEL:-}" ]; then
-    ARGS+=(--official-model "${OFFICIAL_MODEL}")
+if [ "${SUITE}" = "engineering" ]; then
+    if [ -n "${ENG_FILTER:-}" ]; then
+        ARGS=(-k "${ENG_FILTER}" "${ARGS[@]}")
+    fi
+    if [ "${ENG_INCLUDE_HEAVY:-false}" = "true" ]; then
+        ARGS+=(--include-heavy)
+    fi
+    if [ -n "${OFFICIAL_BASE_URL:-}" ]; then
+        ARGS+=(--official-base-url "${OFFICIAL_BASE_URL}")
+    fi
+    if [ -n "${OFFICIAL_API_KEY:-}" ]; then
+        ARGS+=(--official-api-key "${OFFICIAL_API_KEY}")
+    fi
+    if [ -n "${OFFICIAL_MODEL:-}" ]; then
+        ARGS+=(--official-model "${OFFICIAL_MODEL}")
+    fi
+elif [ "${SUITE}" = "cache_ttl" ]; then
+    if [ -n "${CACHE_FILTER:-}" ]; then
+        ARGS=(-k "${CACHE_FILTER}" "${ARGS[@]}")
+    fi
+    if [ "${CACHE_INCLUDE_HEAVY:-false}" = "true" ]; then
+        ARGS+=(--include-heavy)
+    fi
+    if [ -n "${CACHE_WARM_TOKENS:-}" ]; then
+        ARGS+=(--warm-tokens "${CACHE_WARM_TOKENS}")
+    fi
+    if [ -n "${CACHE_PROBE_DELAY:-}" ]; then
+        ARGS+=(--probe-delay "${CACHE_PROBE_DELAY}")
+    fi
+    if [ -n "${CACHE_TTL_INTERVAL:-}" ]; then
+        ARGS+=(--ttl-interval "${CACHE_TTL_INTERVAL}")
+    fi
+    if [ -n "${CACHE_TTL_FULL_INTERVAL:-}" ]; then
+        ARGS+=(--ttl-full-interval "${CACHE_TTL_FULL_INTERVAL}")
+    fi
 fi
 
 echo "[run_suite] python run_tests.py ${SUITE} ${ARGS[*]}"
