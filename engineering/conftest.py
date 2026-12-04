@@ -11,6 +11,7 @@ import pytest
 from engineering.core.client import VendorClient
 from engineering.core.config import Settings, from_pytest_config
 from engineering.core.recorder import CaseRecord, Collector
+from engineering.core.module_titles import MODULE_TITLES
 from engineering.core.report import render_html
 
 # 会话级单例（在 pytest_configure 中初始化）
@@ -152,7 +153,7 @@ def pytest_sessionfinish(session, exitstatus):
     payload = collector.to_dict()
     payload["meta"] = meta
     data_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    html_path.write_text(render_html(collector, meta), encoding="utf-8")
+    html_path.write_text(render_html(collector, meta, module_titles=MODULE_TITLES), encoding="utf-8")
 
     summary = collector.summary()
     print("\n" + "=" * 70)

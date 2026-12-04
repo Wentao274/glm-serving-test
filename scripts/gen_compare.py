@@ -5,8 +5,8 @@
     python scripts/gen_compare.py <out_root>
 
 输入（取各自最新一份）：
-    <out_root>/engineering_*/report_data.json          → 供应商侧
-    <out_root>/official/engineering_*/report_data.json → 官方侧
+    <out_root>/<suite>/<时间戳>/report_data.json          → 供应商侧
+    <out_root>/official/<suite>/<时间戳>/report_data.json → 官方侧
 
 产出：
     <out_root>/<model>_compare_<yyyymmddhhmmss>.html   双通道对比报告（左右两栏）
@@ -21,6 +21,17 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
+
+# 工程验收模块名→中文标题（本仓库 engineering.core.module_titles 单一数据源）
+try:
+    from engineering.core.module_titles import MODULE_TITLES as _GLM_TITLES
+except ImportError:
+    _GLM_TITLES = {}
+SUBGROUP_ORDER, case_subgroup, subgroup_tag = [], None, None
+
+# 当前运行套件的模块标题映射（main 中按套件设置；默认对外版口径）
+_ACTIVE_TITLES: dict[str, str] = {}
 
 _MAX_FIELD = 65536  # 单字段展示截断（完整内容见 report_data.json）
 
@@ -33,6 +44,15 @@ body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; ma
 .header .meta code { color: #e5e7eb; background: #374151; padding: 1px 6px; border-radius: 4px; }
 .container { padding: 16px 32px 48px; }
 h2 { font-size: 15px; margin: 20px 0 8px; color: #374151; }
+.suite-title { font-size: 15px; font-weight: 700; margin: 22px 0 8px; color: #374151; }
+.subgroup-title { font-size: 13px; font-weight: 600; margin: 12px 0 6px 14px; color: #4b5563; }
+.cat-table { width: 100%; border-collapse: collapse; background: #fff; font-size: 12.5px; margin: 8px 0 14px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.cat-table th, .cat-table td { border: 1px solid #d8dfeb; padding: 5px 10px; text-align: center; }
+.cat-table th { background: #e3edfc; color: #1e3a8a; font-weight: 600; }
+.cat-table td:first-child { text-align: left; }
+.cat-table tr.cat-main td:first-child { font-weight: 700; color: #111827; }
+.cat-table tr.cat-sub td:first-child { padding-left: 26px; color: #4b5563; font-weight: 500; }
+.cat-table tr.cat-sub td { background: #f8fafc; }
 table.sum { border-collapse: collapse; background: #fff; font-size: 13px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
 table.sum th, table.sum td { border: 1px solid #d8dfeb; padding: 6px 14px; text-align: left; }
 table.sum th { background: #e3edfc; color: #1e3a8a; }
@@ -45,7 +65,8 @@ table.sum th { background: #e3edfc; color: #1e3a8a; }
 .badge { display: inline-block; min-width: 52px; text-align: center; font-size: 11px; font-weight: 700; color: #fff; border-radius: 4px; padding: 2px 6px; flex-shrink: 0; }
 .badge.passed { background: #16a34a; } .badge.failed { background: #dc2626; }
 .badge.error { background: #b45309; } .badge.skipped { background: #6b7280; }
-.badge.missing { background: #9ca3af; }
+.badge.missing { background: #9ca3af; } .badge.warn { background: #d97706; }
+.badge.samefail { background: #7c3aed; }
 .ttl { font-size: 12px; font-weight: 600; flex: 1; word-break: break-all; }
 .time { font-size: 11px; color: #6b7280; white-space: nowrap; }
 .body { display: none; border-top: 1px solid #e5e7eb; padding: 8px 12px; }
@@ -66,18 +87,61 @@ pre.error { background: #2d0a0a; color: #ffb4b4; }
 .toolbar { margin: 12px 0 16px; }
 .toolbar button { border: 1px solid #d1d5db; background: #fff; border-radius: 6px; padding: 5px 12px; cursor: pointer; font-size: 12px; }
 .toolbar button.active { background: #111827; color: #fff; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 14px 0 4px; }
+.stat { background: #fff; border-radius: 8px; box-shadow: 0 1px 2px rgba(0,0,0,.06); padding: 12px 14px; text-align: center; cursor: pointer; border: 2px solid transparent; }
+.stat:hover { border-color: #93c5fd; }
+.stat .num { font-size: 22px; font-weight: 800; }
+.stat .lbl { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.stat.passed .num { color: #16a34a; } .stat.failed .num { color: #dc2626; }
+.stat.warn .num { color: #d97706; } .stat.info .num { color: #1e3a8a; } .stat.other .num { color: #6b7280; }
 """
 
 _JS = """
-function showAll(btn) { _filter('all', btn); }
-function showMismatch(btn) { _filter('mismatch', btn); }
-function _filter(mode, btn) {
-  document.querySelectorAll('.toolbar button').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
+// 多选过滤：按钮可切换，多个状态取并集；「全部显示」为重置。
+function _applyFilter() {
+  // 收集已选状态（"全部显示"不计入，它仅作重置按钮）
+  var actives = [];
+  document.querySelectorAll('.toolbar button.active').forEach(b => {
+    if (b.dataset.status !== 'all') actives.push(b.dataset.status);
+  });
+  var showAll = actives.length === 0;
+  // "全部显示"按钮的高亮态 = 是否没有任何筛选
+  document.querySelectorAll('.toolbar button[data-status="all"]').forEach(b =>
+    b.classList.toggle('active', showAll));
   document.querySelectorAll('.case').forEach(c => {
-    c.style.display = (mode === 'all' || c.classList.contains('mismatch')) ? '' : 'none';
+    var st = c.dataset.status;
+    var show = showAll
+      || actives.includes(st)
+      || (actives.includes('warn') && c.dataset.warn === '1')
+      || (actives.includes('mismatch') && (st === 'vendor_only_fail' || st === 'official_only_fail'));
+    c.style.display = show ? '' : 'none';
   });
 }
+function filterCases(status, btn) {
+  // 切换该状态的选中态（保留其他已选状态，实现多选）；
+  // 选择任何筛选标签时，"全部显示"自动取消选中
+  if (btn && status !== 'all') {
+    btn.classList.toggle('active');
+    document.querySelectorAll('.toolbar button[data-status="all"]')
+      .forEach(b => b.classList.remove('active'));
+  } else if (btn && status === 'all') {
+    document.querySelectorAll('.toolbar button').forEach(b => b.classList.remove('active'));
+  }
+  _applyFilter();
+}
+function filterByCard(status) {
+  // 卡片点击与按钮一致：切换该状态选中态（多选）
+  document.querySelectorAll('.toolbar button').forEach(b => {
+    if (b.dataset.status === status) b.classList.toggle('active');
+  });
+  _applyFilter();
+}
+function showAll(btn) {
+  document.querySelectorAll('.toolbar button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  _applyFilter();
+}
+function showMismatch(btn) { filterCases('mismatch', btn); }
 function toggleCase(el) { el.closest('.case').classList.toggle('open'); }
 """
 
@@ -125,7 +189,13 @@ def _render_assertions(rec: dict) -> str:
             f"<th style='width:180px'>断言</th><th>明细</th></tr>{''.join(rows)}</table>")
 
 
-def _render_lane(rec: dict | None, side: str, status: str) -> str:
+def _has_warn(rec: dict | None) -> bool:
+    """该侧是否存在软性警告（soft 断言未通过）。"""
+    return bool(rec) and any(a.get("soft") and not a.get("passed")
+                             for a in rec.get("assertions") or [])
+
+
+def _render_lane(rec: dict | None, side: str, status: str, extra_badge: str = "") -> str:
     if rec is None:
         return f"<div class='lane {side}'><div class='head'><span class='badge missing'>N/A</span><span class='ttl'>未执行</span></div></div>"
     outcome = rec.get("outcome", "passed")
@@ -150,6 +220,7 @@ def _render_lane(rec: dict | None, side: str, status: str) -> str:
         f"<div class='head' onclick='toggleCase(this)'>",
         f"<span class='badge {outcome}'>{outcome.upper()}</span>",
         warn_badge,
+        extra_badge,
         f"<span class='ttl'>{_esc(rec.get('title') or rec.get('case_id'))}</span>",
         f"<span class='time'>{_esc(' | '.join(bits))}</span>",
         "</div><div class='body'>",
@@ -207,9 +278,9 @@ MODULE_TITLES = {
 
 
 def _suite_title(suite: str) -> str:
-    """engineering.tests.test_x  →  中文标题（无映射时返回原名）"""
+    """模块名 → 中文标题（按当前套件口径映射，未命中回退原名）。"""
     name = suite.rsplit(".", 1)[-1]
-    return MODULE_TITLES.get(name, name)
+    return _ACTIVE_TITLES.get(name) or MODULE_TITLES.get(name, name)
 
 
 def _rate(passed: int, total: int, skipped: int) -> float:
@@ -219,16 +290,20 @@ def _rate(passed: int, total: int, skipped: int) -> float:
 
 
 def _bucket(outcome: str) -> str:
-    """把 outcome 归为三桶：passed / failed / other（skipped、missing 不计入失败）。"""
+    """把 outcome 归为五桶：passed / failed / skipped / other（missing）。"""
     if outcome == "passed":
         return "passed"
     if outcome in ("failed", "error"):
         return "failed"
+    if outcome == "skipped":
+        return "skipped"
     return "other"
 
 
 def render_dual(vrec, orec, vsum, osum, vmeta, ometa, model: str, stamp: str) -> str:
-    cats = {"both_pass": 0, "vendor_only_fail": 0, "official_only_fail": 0, "both_fail": 0, "other": 0}
+    cats = {"both_pass": 0, "vendor_only_fail": 0, "official_only_fail": 0,
+            "both_fail": 0, "vendor_fail_official_skip": 0,
+            "official_fail_vendor_skip": 0, "other": 0}
     suites: dict[str, list[tuple[str, dict | None, dict | None, str]]] = {}
     for cid in sorted(set(vrec) | set(orec)):
         v, o = vrec.get(cid), orec.get(cid)
@@ -242,30 +317,71 @@ def render_dual(vrec, orec, vsum, osum, vmeta, ometa, model: str, stamp: str) ->
             status = "official_only_fail"
         elif vb == "failed" and ob == "failed":
             status = "both_fail"
+        elif vb == "failed" and ob == "skipped":
+            status = "vendor_fail_official_skip"
+        elif vb == "skipped" and ob == "failed":
+            status = "official_fail_vendor_skip"
         else:
             status = "other"
         cats[status] += 1
         suite = (v or o).get("suite", "unknown")
-        suites.setdefault(suite, []).append((cid, v, o, status))
+        # 分组键 = 分类标题（映射后），同分类的多个模块并入同一节点
+        suites.setdefault(_suite_title(suite), []).append((cid, v, o, status))
 
     vendor_rate = _rate(vsum["passed"], vsum["total"], vsum.get("skipped", 0))
     official_rate = _rate(osum["passed"], osum["total"], osum.get("skipped", 0))
 
     suite_html = []
+    n_warn_cases = 0
+
+    def _emit_case(cid, v, o, status, sg_tag: str) -> None:
+        nonlocal n_warn_cases
+        cls = "case" + (" mismatch" if status in ("vendor_only_fail", "official_only_fail") else "")
+        v_cls = "vendor_only_fail" if status == "vendor_only_fail" else ("official_only_fail" if status == "official_only_fail" else "")
+        o_cls = "official_only_fail" if status == "official_only_fail" else ("vendor_only_fail" if status == "vendor_only_fail" else "")
+        has_warn = _has_warn(v) or _has_warn(o)
+        if has_warn:
+            n_warn_cases += 1
+        if sg_tag and v:
+            v = {**v, "title": f"[{sg_tag}] {v.get('title') or cid}"}
+        if sg_tag and o:
+            o = {**o, "title": f"[{sg_tag}] {o.get('title') or cid}"}
+        # both_fail（官方同失败）：供应商 lane 标注"官方也有相同问题"，与供应商独有问题区分
+        same_badge = ("<span class='badge samefail' title='官方也有相同问题（双方同失败）'>"
+                      "官方同失败</span>") if status == "both_fail" else ""
+        suite_html.append(
+            f"<div class='{cls}' data-status='{status}' data-warn='{1 if has_warn else 0}'>"
+            f"{_render_lane(v, 'lane vendor ' + v_cls, status, extra_badge=same_badge)}"
+            f"{_render_lane(o, 'lane official ' + o_cls, status)}"
+            f"</div>"
+        )
+
     for suite, cases in suites.items():
         np_ = sum(1 for _, v, _, _ in cases if v and v["outcome"] == "passed")
         no_ = sum(1 for _, _, o, _ in cases if o and o["outcome"] == "passed")
-        suite_html.append(f"<h2>{_esc(suite)}：{_esc(_suite_title(suite))} <small style='color:#6b7280'>(供应商 {np_}/{len(cases)} | 官方 {no_}/{len(cases)})</small></h2>")
+        suite_html.append(f"<div class='suite-title'>{_esc(suite)} "
+                          f"<small style='color:#6b7280'>({len(cases)} 用例 | 供应商 {np_} 通过 | 官方 {no_} 通过)</small></div>")
+        # 参数子组（仅"采样与输出预算"分类内的模块有子组映射）
+        subgroups: dict[str | None, list] = {}
         for cid, v, o, status in cases:
-            cls = "case" + (" mismatch" if status in ("vendor_only_fail", "official_only_fail") else "")
-            v_cls = "vendor_only_fail" if status == "vendor_only_fail" else ("official_only_fail" if status == "official_only_fail" else "")
-            o_cls = "official_only_fail" if status == "official_only_fail" else ("vendor_only_fail" if status == "vendor_only_fail" else "")
-            suite_html.append(
-                f"<div class='{cls}'>"
-                f"{_render_lane(v, 'lane vendor ' + v_cls, status)}"
-                f"{_render_lane(o, 'lane official ' + o_cls, status)}"
-                f"</div>"
-            )
+            sg = case_subgroup((v or o).get("suite", "") if (v or o) else "", cid) if case_subgroup else None
+            subgroups.setdefault(sg, []).append((cid, v, o, status))
+        if any(k is not None for k in subgroups):
+            ordered = [k for k in SUBGROUP_ORDER if k in subgroups]
+            ordered += [None] if None in subgroups else []
+            for sg in ordered:
+                rs = subgroups[sg]
+                n_v = sum(1 for _, v, _, _ in rs if v and v["outcome"] == "passed")
+                n_o = sum(1 for _, _, o, _ in rs if o and o["outcome"] == "passed")
+                if sg is not None:
+                    suite_html.append(
+                        f"<div class='subgroup-title'>└ {_esc(sg)} "
+                        f"<small style='color:#6b7280'>(供应商 {n_v}/{len(rs)} | 官方 {n_o}/{len(rs)})</small></div>")
+                for cid, v, o, status in rs:
+                    _emit_case(cid, v, o, status, subgroup_tag(sg) if sg is not None else "")
+        else:
+            for cid, v, o, status in cases:
+                _emit_case(cid, v, o, status, "")
 
     meta_rows = " &nbsp; ".join([
         f"<span>模型: <code>{_esc(model)}</code></span>",
@@ -274,29 +390,88 @@ def render_dual(vrec, orec, vsum, osum, vmeta, ometa, model: str, stamp: str) ->
         f"<span>生成时间: <code>{time.strftime('%Y-%m-%d %H:%M:%S')}</code></span>",
     ])
 
+    # 功能测试项结果汇总（14 主项 + 采样与输出预算的 7 个参数子测试点，同一表内）
+    def _dcat_stats(cases: list) -> dict:
+        st = {"total": len(cases), "both_pass": 0, "vendor_only_fail": 0,
+              "official_only_fail": 0, "both_fail": 0, "other": 0}
+        for _, _, _, status in cases:
+            st[status] = st.get(status, 0) + 1
+        return st
+
+    def _dcat_row(name: str, st: dict, indent: bool = False) -> str:
+        cls = "cat-sub" if indent else "cat-main"
+        return (f"<tr class='{cls}'><td>{_esc(name)}</td><td>{st['total']}</td>"
+                f"<td class='ok'>{st['both_pass']}</td><td class='ng'>{st['vendor_only_fail']}</td>"
+                f"<td class='ng'>{st['official_only_fail']}</td><td class='ng'>{st['both_fail']}</td>"
+                f"<td class='ng'>{st.get('vendor_fail_official_skip', 0)}</td>"
+                f"<td class='ng'>{st.get('official_fail_vendor_skip', 0)}</td>"
+                f"<td>{st['other']}</td></tr>")
+
+    cat_rows = []
+    for suite, cases in suites.items():
+        st = _dcat_stats(cases)
+        cat_rows.append(_dcat_row(suite, st))
+        if suite == "采样与输出预算" and case_subgroup:
+            subs: dict[str, list] = {}
+            for cid, v, o, status in cases:
+                sg = case_subgroup((v or o).get("suite", "") if (v or o) else "", cid)
+                if sg:
+                    subs.setdefault(sg, []).append((cid, v, o, status))
+            for sg in SUBGROUP_ORDER:
+                if sg in subs:
+                    cat_rows.append(_dcat_row("└ " + sg, _dcat_stats(subs[sg]), indent=True))
+    cat_rows = "".join(cat_rows)
+
+    total_cases = sum(cats.values())
+    stat_cards = "".join(
+        f"<div class='stat {cls}' onclick=\"filterByCard('{st}')\" title='点击过滤'><div class='num'>{num}</div><div class='lbl'>{lbl}</div></div>"
+        for cls, num, lbl, st in [
+            ("info", total_cases, "总用例", "all"),
+            ("info", f"{vendor_rate}%", "供应商通过率", "all"),
+            ("info", f"{official_rate}%", "官方通过率", "all"),
+            ("passed", cats['both_pass'], "双均通过", "both_pass"),
+            ("failed", cats['vendor_only_fail'], "仅供应商失败", "vendor_only_fail"),
+            ("warn", cats['official_only_fail'], "仅官方失败", "official_only_fail"),
+            ("failed", cats['both_fail'], "双均失败", "both_fail"),
+            ("failed", cats['vendor_fail_official_skip'], "供应商失败(官方跳过)", "vendor_fail_official_skip"),
+            ("warn", cats['official_fail_vendor_skip'], "官方失败(供应商跳过)", "official_fail_vendor_skip"),
+            ("other", cats['other'], "其他/未执行", "other"),
+            ("warn", n_warn_cases, "软性警告", "warn"),
+        ]
+    )
+
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><title>{_esc(model)} 供应商 vs 官方 对比报告</title><style>{_CSS}</style></head>
 <body>
 <div class="header"><h1>{_esc(model)} — 供应商 vs 官方 对比报告</h1><div class="meta">{meta_rows}</div></div>
 <div class="container">
+<div class="summary">{stat_cards}</div>
+<h2>功能测试项结果汇总</h2>
+<table class="cat-table">
+<tr><th>测试项</th><th>用例数</th><th>双均通过</th><th>仅供应商失败</th><th>仅官方失败</th><th>双均失败</th><th>供应商失败(官方跳过)</th><th>官方失败(供应商跳过)</th><th>其他</th></tr>
+{cat_rows}
+</table>
 <h2>供应商 vs 官方 对比汇总</h2>
 <table class="sum">
 <tr><th></th><th>总用例</th><th>通过</th><th>失败</th><th>跳过</th><th>通过率</th></tr>
 <tr><th>供应商</th><td>{vsum['total']}</td><td>{vsum['passed']}</td><td>{vsum['failed']}</td><td>{vsum['skipped']}</td><td>{vendor_rate}%</td></tr>
 <tr><th>官方</th><td>{osum['total']}</td><td>{osum['passed']}</td><td>{osum['failed']}</td><td>{osum['skipped']}</td><td>{official_rate}%</td></tr>
-<tr><th>双边均通过</th><td colspan="5">{cats['both_pass']}</td></tr>
-<tr><th>仅供应商失败</th><td colspan="5" style="color:#dc2626">{cats['vendor_only_fail']}</td></tr>
-<tr><th>仅官方失败</th><td colspan="5" style="color:#b45309">{cats['official_only_fail']}</td></tr>
-<tr><th>双边均失败</th><td colspan="5">{cats['both_fail']}</td></tr>
-<tr><th>跳过/未执行（不计入失败）</th><td colspan="5" style="color:#6b7280">{cats['other']}</td></tr>
 </table>
-<p style="font-size:12px;color:#6b7280;margin:6px 0 0;">注：通过率 = 通过数 /（总用例 - 跳过数）</p>
+<p style="font-size:12px;color:#6b7280;margin:6px 0 0;">注：通过率 = 通过数 /（总数 - 跳过数）</p>
 <div class="toolbar">
-  <button class="active" onclick="showAll(this)">全部用例</button>
-  <button onclick="showMismatch(this)">仅看不一致</button>
+  <button class="active" data-status="all" onclick="showAll(this)">全部显示</button>
+  <button data-status="both_pass" onclick="filterCases('both_pass', this)">双均通过</button>
+  <button data-status="vendor_only_fail" onclick="filterCases('vendor_only_fail', this)">仅供应商失败</button>
+  <button data-status="official_only_fail" onclick="filterCases('official_only_fail', this)">仅官方失败</button>
+  <button data-status="both_fail" onclick="filterCases('both_fail', this)">双均失败</button>
+  <button data-status="vendor_fail_official_skip" onclick="filterCases('vendor_fail_official_skip', this)">供应商失败(官方跳过)</button>
+  <button data-status="official_fail_vendor_skip" onclick="filterCases('official_fail_vendor_skip', this)">官方失败(供应商跳过)</button>
+  <button data-status="other" onclick="filterCases('other', this)">其他/未执行</button>
+  <button data-status="warn" onclick="filterCases('warn', this)">软性警告</button>
+  <button data-status="mismatch" onclick="showMismatch(this)">仅看不一致</button>
 </div>
-<div class="lane-hd"><span>▼ 供应商（左）</span><span>▼ 官方（右）</span></div>
+<div class="lane-hd"><span>◀ 供应商（左）</span><span>▶ 官方（右）</span></div>
 {''.join(suite_html)}
 </div>
 <script>{_JS}</script>
@@ -304,9 +479,12 @@ def render_dual(vrec, orec, vsum, osum, vmeta, ometa, model: str, stamp: str) ->
 
 
 def main() -> int:
+    global _ACTIVE_TITLES
     out_root = sys.argv[1]
-    vendor_path = _latest(os.path.join(out_root, "engineering_*", "report_data.json"))
-    official_path = _latest(os.path.join(out_root, "official", "engineering_*", "report_data.json"))
+    suite = sys.argv[2] if len(sys.argv) > 2 else "engineering"
+    _ACTIVE_TITLES = dict(_GLM_TITLES)
+    vendor_path = _latest(os.path.join(out_root, suite, "*", "report_data.json"))
+    official_path = _latest(os.path.join(out_root, "official", suite, "*", "report_data.json"))
     if not vendor_path or not official_path:
         print(f"[gen_compare] 缺少一侧报告，跳过对比（vendor={vendor_path}, official={official_path}）")
         return 0
@@ -317,7 +495,9 @@ def main() -> int:
     safe_model = "".join(c if (c.isalnum() or c in "._-") else "_" for c in model)
     stamp = time.strftime("%Y%m%d%H%M%S")
 
-    cats = {"bothpass": 0, "vendoronlyfail": 0, "officialonlyfail": 0, "bothfail": 0, "other": 0}
+    cats = {"bothpass": 0, "vendoronlyfail": 0, "officialonlyfail": 0,
+            "bothfail": 0, "vendorfailofficialskip": 0,
+            "officialfailvendorskip": 0, "other": 0}
     for cid in set(vrec) | set(orec):
         v, o = vrec.get(cid), orec.get(cid)
         vb = _bucket(v["outcome"]) if v else "other"
@@ -330,6 +510,10 @@ def main() -> int:
             cats["officialonlyfail"] += 1
         elif vb == "failed" and ob == "failed":
             cats["bothfail"] += 1
+        elif vb == "failed" and ob == "skipped":
+            cats["vendorfailofficialskip"] += 1
+        elif vb == "skipped" and ob == "failed":
+            cats["officialfailvendorskip"] += 1
         else:
             cats["other"] += 1
 
