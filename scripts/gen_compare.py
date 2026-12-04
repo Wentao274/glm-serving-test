@@ -483,8 +483,8 @@ def main() -> int:
     out_root = sys.argv[1]
     suite = sys.argv[2] if len(sys.argv) > 2 else "engineering"
     _ACTIVE_TITLES = dict(_GLM_TITLES)
-    vendor_path = _latest(os.path.join(out_root, suite, "*", "report_data.json"))
-    official_path = _latest(os.path.join(out_root, "official", suite, "*", "report_data.json"))
+    vendor_path = _latest(os.path.join(out_root, f"{suite}_*", "report_data.json"))
+    official_path = _latest(os.path.join(out_root, "official", f"{suite}_*", "report_data.json"))
     if not vendor_path or not official_path:
         print(f"[gen_compare] 缺少一侧报告，跳过对比（vendor={vendor_path}, official={official_path}）")
         return 0

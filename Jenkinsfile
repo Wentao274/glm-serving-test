@@ -265,6 +265,7 @@ export KST_BASE_URL="${officialBaseV1}"
 export KST_API_KEY="${officialKey}"
 export KST_MODEL="${params.OFFICIAL_MODEL}"
 export KST_OUT_DIR="${params.WORK_DIR}/${BUILD_OUTPUT_DIR}/official"
+export KST_LANE="official"
 export ENG_FILTER="${engFilter}"
 export ENG_INCLUDE_HEAVY="${params.OFFICIAL_INCLUDE_HEAVY}"
 

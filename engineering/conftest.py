@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -140,7 +141,9 @@ def pytest_sessionfinish(session, exitstatus):
     # 报告命名：<model>_report_<yyyymmddhhmmss>.html（具备识别性）
     safe_model = "".join(c if (c.isalnum() or c in "._-") else "_" for c in (settings.model if settings else "model"))
     file_stamp = stamp.replace("_", "")
-    html_path = out_dir / f"{safe_model}_report_{file_stamp}.html"
+    # 官方对照跑（KST_LANE=official）文件名加 official_ 前缀，与供应商报告区分
+    lane_prefix = "official_" if os.environ.get("KST_LANE") == "official" else ""
+    html_path = out_dir / f"{safe_model}_{lane_prefix}report_{file_stamp}.html"
 
     meta = {
         "模型": settings.model if settings else "?",
