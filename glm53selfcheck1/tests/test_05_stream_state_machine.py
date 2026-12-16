@@ -1,0 +1,161 @@
+"""#5 流式状态机与工具流：Chat delta/finish_reason/原生 usage/[DONE]，tool_stream 组合与重组。
+
+覆盖空增量、预算耗尽、异常结束；usage 在 [DONE] 前一块返回；初始 HTTP 200
+不能掩盖流内错误；工具参数、索引和调用 ID 须正确重组。
+Responses/Messages 流式状态机未交付，SKIPPED。
+"""
+
+from __future__ import annotations
+
+import json
+
+from glm53selfcheck1.core.helpers import (
+    BASIC_TOOLS, chat_req, is_4xx, skip_protocol, valid_tool_calls,
+)
+
+
+def _last_usage_chunk(raw: str) -> dict | None:
+    """从 SSE 原文找最后一个含 usage 的 data chunk（用于核对计量事件位置）。"""
+    last = None
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if payload == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if chunk.get("usage"):
+            last = chunk
+    return last
+
+
+def test_05_stream_state_machine(client, rec):
+    """完整流：delta 序列（容忍空增量）、finish_reason、[DONE] 终结、无流内 error"""
+    req = chat_req(client.model, content="用两句话介绍上海。", max_tokens=1024, stream=True)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    raw = result.raw_text or ""
+    rec.expect("chunk 序列非空", result.n_chunks > 0, f"n_chunks={result.n_chunks}")
+    rec.expect("流内无 error 字段（初始 200 不能掩盖流内错误）", '"error"' not in raw,
+               raw[:300])
+    rec.expect("流以 data: [DONE] 终结", "data: [DONE]" in raw, raw[-120:])
+    rec.expect("finish_reason == stop", result.finish_reason == "stop",
+               f"finish_reason={result.finish_reason}")
+    rec.expect("重组 content 非空", bool(result.content.strip()))
+    rec.extra["n_chunks"] = result.n_chunks
+
+
+def test_05_usage_event_before_done(client, rec):
+    """计量事件位置：最终 usage chunk 位于 [DONE] 前一块（choices 为空数组的计量专用块）"""
+    req = chat_req(client.model, content="用两句话介绍上海。", max_tokens=1024, stream=True)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    raw = result.raw_text or ""
+    chunk = _last_usage_chunk(raw)
+    rec.expect("存在最终 usage chunk", chunk is not None, "未找到含 usage 的 data chunk")
+    if chunk is not None:
+        rec.extra["final_usage_chunk"] = chunk
+        rec.expect("计量专用块 choices 为空数组（[DONE] 前一块返回计量）",
+                   chunk.get("choices") == [], f"choices={chunk.get('choices')}")
+        rec.expect("计量块在 [DONE] 之前", raw.rfind('"usage"') < raw.rfind("data: [DONE]"),
+                   "usage 位于 [DONE] 之后或未找到 [DONE]")
+
+
+def test_05_stream_budget_exhausted(client, rec):
+    """预算耗尽（流式）：max_tokens=16 长文请求 → finish_reason=length"""
+    req = chat_req(client.model, content="写一篇不少于 2000 字的文章。", max_tokens=16, stream=True)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    rec.expect("finish_reason=length", result.finish_reason == "length",
+               f"finish_reason={result.finish_reason}")
+    rec.expect("流正常终结（[DONE]）", "data: [DONE]" in (result.raw_text or ""), "未见 [DONE]")
+
+
+def test_05_tool_stream_default_false(client, rec):
+    """tool_stream 省略（默认 false）：流式工具调用重组后 ID/name/arguments 合法"""
+    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+                   tools=BASIC_TOOLS, tool_choice="auto", stream=True)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    rec.expect("finish_reason == tool_calls", result.finish_reason == "tool_calls",
+               f"finish_reason={result.finish_reason}")
+    ok, msg = valid_tool_calls(result.tool_calls)
+    rec.expect("默认 tool_stream=false 重组 tool_calls 合法", ok, msg)
+    if result.tool_calls:
+        rec.expect("索引从 0 开始", result.tool_calls[0].get("index", 0) == 0,
+                   f"index={result.tool_calls[0].get('index')}")
+        name = result.tool_calls[0]["function"]["name"]
+        rec.expect("调用名为声明工具 get_weather", name == "get_weather", f"name={name}")
+
+
+def test_05_tool_stream_true_reassembly(client, rec):
+    """tool_stream=true：分片 tool_calls 正确重组（调用 ID、索引、name、arguments JSON）"""
+    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+                   tools=BASIC_TOOLS, tool_choice="auto", stream=True, tool_stream=True)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    rec.expect("finish_reason == tool_calls", result.finish_reason == "tool_calls",
+               f"finish_reason={result.finish_reason}")
+    ok, msg = valid_tool_calls(result.tool_calls)
+    rec.expect("tool_stream=true 分片重组合法", ok, msg)
+    if result.tool_calls:
+        tc = result.tool_calls[0]
+        rec.expect("调用 ID 非空", bool(tc.get("id")), f"id={tc.get('id')!r}")
+        rec.expect("调用名为声明工具 get_weather", tc["function"]["name"] == "get_weather",
+                   f"name={tc['function']['name']}")
+        args = json.loads(tc["function"]["arguments"])
+        rec.expect("arguments 含 city 参数", "city" in args, f"args={args}")
+
+
+def test_05_tool_stream_invalid_value(client, rec):
+    """tool_stream 非法值（非布尔）：返回 4xx"""
+    req = chat_req(client.model, content="hi", max_tokens=16, stream=True, tool_stream="yes")
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("tool_stream='yes' 返回 4xx", is_4xx(result.status_code),
+               f"status={result.status_code} body[:160]={(result.raw_text or '')[:160]!r}")
+
+
+def test_05_tool_stream_without_stream_probe(client, rec):
+    """非法组合对照：stream=false + tool_stream=true（接受/拒绝按原厂契约，soft）"""
+    req = chat_req(client.model, content="hi", max_tokens=16, stream=False, tool_stream=True)
+    req.pop("stream_options", None)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    rec.expect("响应为合法终态（2xx 或 4xx）", result.ok or is_4xx(result.status_code),
+               f"status={result.status_code}")
+    rec.check("非流式 + tool_stream=true 被拒绝", is_4xx(result.status_code),
+              f"status={result.status_code}（非法组合被接受时需与原厂行为一致）", soft=True)
+
+
+def test_05_stream_error_not_masked_by_200(client, rec):
+    """异常结束：非法模型的流式请求——4xx 或流内 error，均不得作为成功放行"""
+    req = chat_req("gst-nonexistent-model-9z8x", content="hi", max_tokens=16, stream=True)
+    result = client.chat(req)
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
+    if is_4xx(result.status_code):
+        rec.expect("非法模型流式返回 4xx（初始即拒绝）", True, f"status={result.status_code}")
+        return
+    raw = result.raw_text or ""
+    rec.expect("初始 200 时流内必须含 error（不能掩盖异常）",
+               result.status_code == 200 and '"error"' in raw,
+               f"status={result.status_code} raw[:200]={raw[:200]!r}")
+
+
+def test_05_responses_stream_events(client, rec):
+    """Responses 流式：创建事件/正文/思考/工具增量与 completed/incomplete/failed 终态（未交付，SKIPPED）"""
+    skip_protocol("Responses")
+
+
+def test_05_messages_stream_events(client, rec):
+    """Messages 流式：message_start/内容块 start/delta/stop/message_delta/message_stop（未交付，SKIPPED）"""
+    skip_protocol("Messages")

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 SUITES = {
     "engineering": "engineering/tests",
     "cache_ttl": "cache_ttl/tests",
+    "glm53selfcheck1": "glm53selfcheck1/tests",
 }
 
 

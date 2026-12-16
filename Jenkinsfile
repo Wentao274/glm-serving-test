@@ -8,17 +8,17 @@ pipeline {
     }
 
     parameters {
-        choice(name: 'SUITE', choices: ['engineering', 'cache_ttl'], description: '测试套件：engineering=功能兼容性验收（四）/ cache_ttl=缓存基线验收（三、命中率+TTL）')
+        choice(name: 'SUITE', choices: ['engineering', 'cache_ttl', 'glm53selfcheck1'], description: '测试套件：engineering=功能兼容性验收（1116 四）/ cache_ttl=缓存基线验收（三）/ glm53selfcheck1=自测二功能兼容性验收（1201 五、16 检查项）')
         string(name: 'TESTER', defaultValue: 'liwt', description: '测试人员名称（必填）')
         string(name: 'MODEL', defaultValue: 'glm-5.3', description: '被测供应商模型名（必填，即 /v1/models 返回的 id 或供应商约定名）')
         string(name: 'BASE_URL', defaultValue: 'https://vendor.example.com', description: '供应商 API 根地址（必填，可不带 /v1，流水线自动拼接）')
         password(name: 'API_KEY', defaultValue: '', description: '供应商 API Key（必填）')
 
-        // ---------------- 工程验收参数（SUITE=engineering 时生效） ----------------
+        // ---------------- 工程验收参数（SUITE=engineering / glm53selfcheck1 时生效） ----------------
         string(name: 'ENG_FILTER', defaultValue: '', description: 'pytest -k 过滤表达式（空=全量），如 "test_07"、"test_05 or test_06"')
         booleanParam(name: 'VENDOR_INCLUDE_HEAVY', defaultValue: false, description: '供应商侧：运行重负载用例（#10 完整 1 小时流式保活验证）')
         booleanParam(name: 'OFFICIAL_INCLUDE_HEAVY', defaultValue: false, description: '官方侧：运行重负载用例（不开启则官方侧 heavy 用例标记为 SKIPPED 跳过）')
-        string(name: 'OFFICIAL_BASE_URL', defaultValue: '', description: '官方 API 根地址（可选，用于 #4 采样参数对照与 COMPARE_OFFICIAL 双跑）')
+        string(name: 'OFFICIAL_BASE_URL', defaultValue: '', description: '官方 API 根地址（可选，用于 #4 采样参数对照、COMPARE_OFFICIAL 双跑及 glm53selfcheck1 #13 输入 Token 对齐')
         password(name: 'OFFICIAL_API_KEY', defaultValue: '', description: '官方 API Key（可选）')
         string(name: 'OFFICIAL_MODEL', defaultValue: '', description: '官方模型名（可选）')
         booleanParam(name: 'COMPARE_OFFICIAL', defaultValue: false, description: '开启后全量用例在官方渠道再跑一遍并逐用例对比（默认不比对；需配置 OFFICIAL_*）')
@@ -78,6 +78,11 @@ pipeline {
                         println("Warm 规模:    ${params.CACHE_WARM_TOKENS} tokens")
                         println("Probe 等待:   ${params.CACHE_PROBE_DELAY}s")
                         println("TTL 间隔:     ${params.CACHE_TTL_INTERVAL}s / 基线参考 ${params.CACHE_TTL_FULL_INTERVAL}s")
+                    } else if (params.SUITE == 'glm53selfcheck1') {
+                        println("用例过滤:     ${params.ENG_FILTER ?: '(全量)'}")
+                        println("重负载(#9/#11/#15):  ${params.VENDOR_INCLUDE_HEAVY}")
+                        println("官方对照端(#13): ${params.OFFICIAL_BASE_URL ? params.OFFICIAL_BASE_URL : '(未配置，#13 SKIPPED)'}")
+                        println("官方双跑对比: ${params.COMPARE_OFFICIAL ? "开启（范围: ${params.COMPARE_FILTER ?: '(全量)'}）" : '关闭'}")
                     } else {
                         println("用例过滤:     ${params.ENG_FILTER ?: '(全量)'}")
                         println("供应商重负载: ${params.VENDOR_INCLUDE_HEAVY}")
@@ -259,6 +264,42 @@ ENDSSH"""
             }
         }
 
+        stage('运行自测二功能兼容性验收') {
+            when {
+                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'glm53selfcheck1' }
+            }
+            steps {
+                script {
+                    def apiKey = params.API_KEY?.toString()?.trim()
+                    if (!apiKey) { apiKey = 'EMPTY' }
+                    def officialKey = params.OFFICIAL_API_KEY?.toString()?.trim() ?: ''
+                    sshagent(credentials: ["${SSH_CREDENTIALS}"]) {
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                            sh """
+ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} << 'ENDSSH'
+set -e
+cd ${params.WORK_DIR}
+mkdir -p ${BUILD_OUTPUT_DIR}
+
+export SUITE="glm53selfcheck1"
+export KST_BASE_URL="${env.BASE_URL_V1}"
+export KST_API_KEY="${apiKey}"
+export KST_MODEL="${params.MODEL}"
+export KST_OUT_DIR="${params.WORK_DIR}/${BUILD_OUTPUT_DIR}"
+export ENG_FILTER="${params.ENG_FILTER}"
+export ENG_INCLUDE_HEAVY="${params.VENDOR_INCLUDE_HEAVY}"
+export OFFICIAL_BASE_URL="${params.OFFICIAL_BASE_URL}"
+export OFFICIAL_API_KEY="${officialKey}"
+export OFFICIAL_MODEL="${params.OFFICIAL_MODEL}"
+
+bash scripts/run_suite.sh
+ENDSSH"""
+                        }
+                    }
+                }
+            }
+        }
+
         stage('运行缓存基线验收') {
             when {
                 expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'cache_ttl' }
@@ -297,7 +338,7 @@ ENDSSH"""
 
         stage('官方渠道对比执行') {
             when {
-                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'engineering' && params.COMPARE_OFFICIAL }
+                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE in ['engineering', 'glm53selfcheck1'] && params.COMPARE_OFFICIAL }
             }
             steps {
                 script {
@@ -316,7 +357,7 @@ set -e
 cd ${params.WORK_DIR}
 mkdir -p ${BUILD_OUTPUT_DIR}/official
 
-export SUITE="engineering"
+export SUITE="${params.SUITE}"
 export KST_BASE_URL="${officialBaseV1}"
 export KST_API_KEY="${officialKey}"
 export KST_MODEL="${params.OFFICIAL_MODEL}"
@@ -328,7 +369,7 @@ export ENG_INCLUDE_HEAVY="${params.OFFICIAL_INCLUDE_HEAVY}"
 RC=0
 bash scripts/run_suite.sh || RC=\$?
 # 无论对比执行成败都生成对比报告（set -e 下 run_suite 失败不应阻断 gen_compare）
-python scripts/gen_compare.py ${BUILD_OUTPUT_DIR}
+python scripts/gen_compare.py ${BUILD_OUTPUT_DIR} ${params.SUITE}
 echo "official run rc=\${RC}"
 exit \${RC}
 ENDSSH"""
@@ -403,7 +444,7 @@ fi
                             }
                         }
                         def compareSection = ''
-                        if (params.SUITE != 'engineering') {
+                        if (params.SUITE == 'cache_ttl') {
                             // cache_ttl 套件不与官方比对
                             compareSection = ''
                         } else if (!cmp && params.COMPARE_OFFICIAL) {
@@ -444,13 +485,20 @@ fi
                         def rateLabel = stats.rate ? "${stats.rate}%" : 'N/A'
                         def bannerColor = (resultLabel == 'PASS') ? '#4CAF50' : '#f44336'
                         def isCache = (params.SUITE == 'cache_ttl')
-                        def suiteLabel = isCache ? '缓存基线验收 (cache_ttl)' : '功能兼容性验收 (engineering)'
-                        def subjectLabel = isCache ? 'GLM-5.3缓存基线验收' : 'GLM-5.3功能兼容性验收'
+                        def isSelfcheck = (params.SUITE == 'glm53selfcheck1')
+                        def suiteLabel = isCache ? '缓存基线验收 (cache_ttl)'
+                            : isSelfcheck ? '自测二功能兼容性验收 (glm53selfcheck1，1201 五、16 检查项)'
+                            : '功能兼容性验收 (engineering)'
+                        def subjectLabel = isCache ? 'GLM-5.3缓存基线验收'
+                            : isSelfcheck ? 'GLM-5.3自测二功能兼容性验收'
+                            : 'GLM-5.3功能兼容性验收'
                         def filterRow = isCache
                             ? "<tr><th>用例过滤</th><td>${params.CACHE_FILTER ?: '(全量)'}</td></tr>"
                             : "<tr><th>用例过滤</th><td>${params.ENG_FILTER ?: '(全量)'}</td></tr>"
                         def heavyRow = isCache
                             ? "<tr><th>TTL 600s 基线参考用例</th><td>${params.CACHE_INCLUDE_HEAVY ? '执行' : '跳过（CACHE-03 SKIPPED）'}</td></tr>"
+                            : isSelfcheck
+                            ? "<tr><th>重负载用例</th><td>#9 oversized(约21万tokens) + #11 一小时流式 + #15 缓存生命周期(约38.5万tokens): ${params.VENDOR_INCLUDE_HEAVY}；官方对照端(#13 Token 对齐): ${params.OFFICIAL_BASE_URL ? '已配置' : '未配置（#13 SKIPPED）'}</td></tr>"
                             : "<tr><th>重负载用例</th><td>供应商: ${params.VENDOR_INCLUDE_HEAVY} / 官方: ${params.OFFICIAL_INCLUDE_HEAVY}</td></tr>"
                         def cacheParamRow = isCache
                             ? "<tr><th>缓存测试参数</th><td>warm=${params.CACHE_WARM_TOKENS} tokens / probe 等待=${params.CACHE_PROBE_DELAY}s / TTL 间隔=${params.CACHE_TTL_INTERVAL}s / 基线参考=${params.CACHE_TTL_FULL_INTERVAL}s</td></tr>"
@@ -507,8 +555,8 @@ ${reportFile && fileExists(reportFile) ? '<p>详细测试报告（原始 HTML �
                         if (reportFile && fileExists(reportFile)) {
                             attachPatterns.add("reports/${BUILD_NUMBER}/${params.SUITE}_*/*_report_*.html")
                         }
-                        if (!isCache) {
-                            attachPatterns.add("reports/${BUILD_NUMBER}/official/engineering_*/*_report_*.html")
+                        if (params.SUITE in ['engineering', 'glm53selfcheck1']) {
+                            attachPatterns.add("reports/${BUILD_NUMBER}/official/${params.SUITE}_*/*_report_*.html")
                             attachPatterns.add("reports/${BUILD_NUMBER}/*_compare_*.html")
                         }
 

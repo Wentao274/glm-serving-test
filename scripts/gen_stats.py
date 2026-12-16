@@ -5,6 +5,7 @@
     python scripts/gen_stats.py <out_dir> <suite> <exit_code>
 
 - engineering：读取 <out_dir>/engineering_*/report_data.json（取最新）的 summary；
+- glm53selfcheck1：读取 <out_dir>/glm53selfcheck1_*/report_data.json（取最新）的 summary；
 - cache_ttl：读取 <out_dir>/cache_ttl_*/report_data.json（取最新）的 summary，
   另统计基线满足项数（baselinemet/baselinetotal，键名不含下划线以兼容 Jenkins 解析）；
 - stress：读取 <out_dir>/stress_*/summary.json（取最新）的判定结果；
@@ -26,8 +27,8 @@ def latest(pattern: str) -> str | None:
     return max(files, key=os.path.getmtime)
 
 
-def stats_engineering(out_dir: str) -> dict:
-    path = latest(os.path.join(out_dir, "engineering_*", "report_data.json"))
+def stats_engineering(out_dir: str, suite: str = "engineering") -> dict:
+    path = latest(os.path.join(out_dir, f"{suite}_*", "report_data.json"))
     if not path:
         return {}
     with open(path, encoding="utf-8") as f:
@@ -96,8 +97,8 @@ def stats_stress(out_dir: str) -> dict:
 
 def main() -> int:
     out_dir, suite, exit_code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    if suite == "engineering":
-        stats = stats_engineering(out_dir)
+    if suite in ("engineering", "glm53selfcheck1"):
+        stats = stats_engineering(out_dir, suite)
     elif suite == "cache_ttl":
         stats = stats_cache_ttl(out_dir)
     else:

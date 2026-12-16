@@ -23,11 +23,20 @@ import sys
 import time
 from pathlib import Path
 
+# 直接以脚本路径运行时（python scripts/gen_compare.py），sys.path[0] 为 scripts/，
+# 需把仓库根目录加入 sys.path，才能 import engineering / glm53selfcheck1 的模块标题映射。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 # 工程验收模块名→中文标题（本仓库 engineering.core.module_titles 单一数据源）
 try:
     from engineering.core.module_titles import MODULE_TITLES as _GLM_TITLES
 except ImportError:
     _GLM_TITLES = {}
+# 自测二（1201）模块名→中文标题（suite=glm53selfcheck1 时并入 _ACTIVE_TITLES）
+try:
+    from glm53selfcheck1.core.module_titles import MODULE_TITLES as _SELFCHECK1_TITLES
+except ImportError:
+    _SELFCHECK1_TITLES = {}
 SUBGROUP_ORDER, case_subgroup, subgroup_tag = [], None, None
 
 # 当前运行套件的模块标题映射（main 中按套件设置；默认对外版口径）
@@ -483,6 +492,8 @@ def main() -> int:
     out_root = sys.argv[1]
     suite = sys.argv[2] if len(sys.argv) > 2 else "engineering"
     _ACTIVE_TITLES = dict(_GLM_TITLES)
+    if suite == "glm53selfcheck1":
+        _ACTIVE_TITLES.update(_SELFCHECK1_TITLES)
     vendor_path = _latest(os.path.join(out_root, f"{suite}_*", "report_data.json"))
     official_path = _latest(os.path.join(out_root, "official", f"{suite}_*", "report_data.json"))
     if not vendor_path or not official_path:

@@ -1,20 +1,23 @@
 # glm-serving-test
 
-GLM-5.3 供应商自测基线 — **功能兼容性验收 + 缓存基线验收**测试工程（依据《GLM-5.3 供应商自测基线标准》「四、功能兼容性要求」10 个测试点及「三、缓存基线」实现）。
+GLM-5.3 供应商自测基线 — **功能兼容性验收 + 缓存基线验收 + 自测二功能兼容性验收**测试工程（覆盖《GLM-5.3 供应商自测基线标准 1116》「四、功能兼容性要求」「三、缓存基线」及《GLM-5.3 供应商自测基线标准 1201》「五、功能兼容性要求」16 检查项）。
 
 ## 目录结构
 
 ```
-├── run_tests.py            # 主入口（python run_tests.py engineering|cache_ttl）
+├── run_tests.py            # 主入口（python run_tests.py engineering|cache_ttl|glm53selfcheck1）
 ├── requirements.txt        # httpx + pytest
 ├── Jenkinsfile             # Jenkins 远程触发流水线（choice 参数 SUITE 选择套件）
 ├── scripts/                # 触发层辅助（run_suite.sh 参数透传 / gen_stats.py 统计 / gen_compare.py 对比）
-├── engineering/            # 功能兼容性验收（10 个测试点）
-│   ├── core/               #   框架：配置 / HTTP 客户端 / 用例记录 / HTML 报告（cache_ttl 复用）
+├── engineering/            # 功能兼容性验收 1116（10 个测试点）
+│   ├── core/               #   框架：配置 / HTTP 客户端 / 用例记录 / HTML 报告（其余套件复用）
 │   └── tests/              #   test_00 冒烟 + test_01~test_10（编号 = 需求测试点序号）
 ├── cache_ttl/              # 缓存基线验收（三、缓存基线：命中率 + TTL，不比对官方）
 │   ├── core/               #   prompts（70k prompt 构造/命中率计算）+ 两段式报告渲染
 │   └── tests/              #   CACHE-00 冒烟 / CACHE-01 命中率 / CACHE-02 TTL 60s / CACHE-03 TTL 600s(heavy)
+├── glm53selfcheck1/        # 自测二功能兼容性验收（1201 五、16 检查项，Chat 全量 + 未交付协议 SKIPPED）
+│   ├── core/               #   helpers（请求/工具/usage/错误校验）+ 模块标题
+│   └── tests/              #   test_00 冒烟 + test_01~test_16（编号 = 检查项序号）
 └── reports/                # 测试报告输出（gitignore）
 ```
 
@@ -113,13 +116,51 @@ python run_tests.py cache_ttl \
 --timeout 600             单请求读超时（秒）
 ```
 
+## 自测二功能兼容性验收覆盖项（1201 五、功能兼容性要求）
+
+套件 `glm53selfcheck1`（test_01~test_16 编号 = 检查项序号，共 136 例含参数化展开）：
+
+| 模块 | 检查项 | 覆盖要点 |
+|---|---|---|
+| test_01 | #1 三协议与响应格式 | Chat 流式/非流式结构、角色、模型回显、结束状态、错误包装；Responses/Messages 未交付 SKIPPED |
+| test_02 | #2 usage 与缓存计量 | 三字段整数、total=prompt+completion、cached_tokens 子集、思考计量不重复累计、流式最终计量在 [DONE] 前且与非流式一致 |
+| test_03 | #3 常驻思考与推理强度 | 省略/enabled/disabled 对照、effort low/high/max、非法值 4xx、采样/工具组合、流式思考增量 |
+| test_04 | #4 采样、输出预算与停止 | do_sample 贪心与忽略采样、temperature/top_p 边界与精度、max_tokens[1,131072]、stop≤4、预算耗尽、实际长样本 |
+| test_05 | #5 流式状态机与工具流 | delta/finish/[DONE]、空增量容忍、计量事件位置、tool_stream 组合与分片重组、流内错误不放行 |
+| test_06 | #6 结构化输出 | text/json_object 语义、思考/工具/流式组合、json_schema 探针（必填/类型/枚举/嵌套/额外字段）、非法 Schema、strict 探针 |
+| test_07 | #7 工具调用与多步闭环 | auto 单/多工具、none/required/指定函数对照、真实 ID 回填闭环（回答含工具结果）、错误结果/缺失结果/错误 ID |
+| test_08 | #8 错误码与异常响应 | 未知模型/非法参数/401/权限/429 突发、200 错误体与流内错误不放行、原生错误结构保留 |
+| test_09 | #9 参数及输入边界 | 必填缺失/null/空值/错误类型/非法角色/未知字段/过大请求、仅 system/assistant 拒绝、tool 回填结构、冲突组合 |
+| test_10 | #10 可观测性与复现证据 | 响应体 id、响应头追溯标识、request_id(6–64)/user_id(6–128) 接受与越界拒绝 |
+| test_11 | #11 超时与长任务 | 数分钟流式不断流（TTFT/时长/chunk 证据）、1 小时链路（--include-heavy） |
+| test_12 | #12 文本模态与交付范围 | 纯文本正例、图片输入范围对照探针（不纳入视觉验收） |
+| test_13 | #13 输入 Token 专项对齐 | 7 组输入矩阵供应商 vs 官方 prompt_tokens 零容差 + 成对增量（需 OFFICIAL_*，未配置 SKIPPED） |
+| test_14 | #14 消息历史与思考回填 | 系统指令/多轮/长历史/Unicode 真实影响、工具结果对照、clear_thinking 默认与 Preserved Thinking |
+| test_15 | #15 缓存控制与生命周期（heavy，约 38.5 万 tokens） | 冷请求 cached=0、预热命中 ≥80%、前缀变化不命中、不同长度、60s 仍命中（隐式缓存口径，不带缓存控制参数）；两主用例需 `--include-heavy`，未开启 SKIPPED |
+| test_16 | #16 内置工具与扩展能力 | function 工具 128 接受/129 拒绝、web_search/retrieval/mcp 探针、logprobs/n/seed 等未声明字段接受性对照 |
+
+**判定语义**：文档明确声明的 Chat 契约为硬断言（expect）；契约待确认/接受性对照为 soft 观察项；Responses/Messages 未交付协议一律 SKIPPED（须事前确认不适用，不以 Chat 结果替代）；#13 缺官方对照端 SKIPPED；heavy 未开启 SKIPPED（#9 oversized 约 21 万 tokens、#11 一小时流式、#15 缓存生命周期约 38.5 万 tokens 高消耗）。报告含每 case 描述、脱敏请求、HTTP、返回内容、原生 usage、完整错误、流式终态与多步证据（#10 交付要求）。
+
+```bash
+python run_tests.py glm53selfcheck1 \
+    --base-url https://vendor.example.com/v1 \
+    --api-key sk-xxx \
+    --model glm-5.3 \
+    [--official-base-url https://open.bigmodel.cn/api/paas/v4 \
+     --official-api-key <智谱Key> --official-model <原厂模型id>]   # #13 Token 对齐
+```
+
+报告生成于 `reports/glm53selfcheck1_<时间戳>/`：`<model>_selfcheck1_report_<时间戳>.html` + `report_data.json`。
+
+**官方双跑对比**：`glm53selfcheck1` 支持 `COMPARE_OFFICIAL`——同一套用例在官方渠道再跑一遍（`KST_LANE=official`，报告名 `*_official_selfcheck1_report_*.html`），`scripts/gen_compare.py <out_root> glm53selfcheck1` 生成 `<model>_compare_<时间戳>.html`（左右双通道，16 检查项分组，双均通过/仅供应商失败/仅官方失败/双均失败汇总，支持"仅看不一致"过滤）。Jenkins 侧 `SUITE=glm53selfcheck1` + `COMPARE_OFFICIAL=true` + 配置 `OFFICIAL_*` 即可触发；#13 输入 Token 对齐在官方通道因无对照端而 SKIPPED（属预期）。
+
 ## Jenkins 远程触发
 
 根目录 `Jenkinsfile` 为声明式流水线（choice 参数 `SUITE` 选择套件）：
 
-- **套件选择**:`SUITE=engineering`（功能兼容性验收，含可选原厂对比）/ `SUITE=cache_ttl`（缓存基线验收，不比对官方）
+- **套件选择**:`SUITE=engineering`（1116 功能兼容性验收，含可选原厂对比）/ `SUITE=cache_ttl`（缓存基线验收，不比对官方）/ `SUITE=glm53selfcheck1`（1201 自测二功能兼容性验收，OFFICIAL_* 用于 #13 Token 对齐及 COMPARE_OFFICIAL 双跑对比）
 - **公共参数**:`TESTER`/`MODEL`/`BASE_URL`/`API_KEY`
-- **engineering 参数**:`ENG_FILTER`(-k 过滤）/`VENDOR_INCLUDE_HEAVY`/`OFFICIAL_INCLUDE_HEAVY`/`OFFICIAL_*`/`COMPARE_OFFICIAL`/`COMPARE_FILTER`
+- **engineering / glm53selfcheck1 参数**:`ENG_FILTER`(-k 过滤）/`VENDOR_INCLUDE_HEAVY`/`OFFICIAL_INCLUDE_HEAVY`/`OFFICIAL_*`/`COMPARE_OFFICIAL`/`COMPARE_FILTER`（后两项 = 双跑对比开关与范围）
 - **cache_ttl 参数**:`CACHE_FILTER`/`CACHE_INCLUDE_HEAVY`(CACHE-03 600s)/`CACHE_WARM_TOKENS`/`CACHE_PROBE_DELAY`/`CACHE_TTL_INTERVAL`/`CACHE_TTL_FULL_INTERVAL`
 - **流程**：打印参数 → API 连通性预检（失败即终止）→ 环境检查（清残留 / git pull 记录代码版本 / uv venv）→ 按 SUITE 运行对应验收（engineering 可选原厂双跑对比）→ 报告拉取 → 按套件生成对应邮件（engineering 含对比汇总；cache_ttl 含基线满足 X/Y）→ 保留最近 20 构建
 - **输出**：远程机 `builds/<suite>/<tester>/<model>/<构建号>/`
@@ -148,4 +189,5 @@ curl -X POST "https://<jenkins>/job/<job-name>/buildWithParameters?token=gst-tri
 - #8 的 429 语义依赖供应商限流阈值，突发 30 并发未触发限流时以 soft 记录容量信息，不算失败。
 - 缓存基线（cache_ttl）单轮默认消耗约 28 万 tokens（2 用例 × warm+probe 各 ~70k，其中 probe 前缀命中）；CACHE-03 另加约 14 万 + 10 分钟挂起。请确认测试账户额度充足。
 - 缓存命中率/TTL 实测依赖供应商前缀缓存实现；并发高峰期或缓存容量不足时命中率可能波动，不命中时按不达标判定。
-- 本工程覆盖「三、缓存基线」与「四、功能兼容性要求」;TTFT/TPOT 基线、开源评测集不在本工程范围。
+- glm53selfcheck1 的 Responses/Messages 用例统一 SKIPPED 占位（未交付协议须事前确认不适用）；#13 输入 Token 强校验需配置 OFFICIAL_* 才执行，未配置时 SKIPPED 不计通过。
+- 本工程覆盖「三、缓存基线」（1116）与「四、功能兼容性要求」（1116）及「五、功能兼容性要求」（1201）;TTFT/TPOT 基线、效果评测集不在本工程范围。

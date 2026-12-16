@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# 测试套件执行入口（Jenkins 与本地共用，支持 engineering / cache_ttl）。
+# 测试套件执行入口（Jenkins 与本地共用，支持 engineering / cache_ttl / glm53selfcheck1）。
 #
 # 必需环境变量：SUITE / KST_BASE_URL / KST_API_KEY / KST_MODEL / KST_OUT_DIR
 # engineering 可选：ENG_FILTER / ENG_INCLUDE_HEAVY / OFFICIAL_BASE_URL / OFFICIAL_API_KEY / OFFICIAL_MODEL
 # cache_ttl  可选：CACHE_FILTER / CACHE_INCLUDE_HEAVY / CACHE_WARM_TOKENS / CACHE_PROBE_DELAY
 #                   / CACHE_TTL_INTERVAL / CACHE_TTL_FULL_INTERVAL
+# glm53selfcheck1 可选：与 engineering 相同的 ENG_* / OFFICIAL_* 环境变量
+#                   （OFFICIAL_* 用于 #13 输入 Token 专项对齐对照端，未配置则 #13 SKIPPED）
 set -u
 cd "$(dirname "$0")/.."
 
@@ -30,15 +32,16 @@ fi
 : "${KST_OUT_DIR:?missing KST_OUT_DIR}"
 mkdir -p "${KST_OUT_DIR}"
 
-if [ "${SUITE}" != "engineering" ] && [ "${SUITE}" != "cache_ttl" ]; then
-    echo "未知 SUITE: ${SUITE}（本仓库支持 engineering / cache_ttl）" >&2
+if [ "${SUITE}" != "engineering" ] && [ "${SUITE}" != "cache_ttl" ] && [ "${SUITE}" != "glm53selfcheck1" ]; then
+    echo "未知 SUITE: ${SUITE}（本仓库支持 engineering / cache_ttl / glm53selfcheck1）" >&2
     exit 2
 fi
 
 ARGS=(--base-url "${KST_BASE_URL}" --api-key "${KST_API_KEY}" --model "${KST_MODEL}"
       --report-dir "${KST_OUT_DIR}")
 
-if [ "${SUITE}" = "engineering" ]; then
+if [ "${SUITE}" = "engineering" ] || [ "${SUITE}" = "glm53selfcheck1" ]; then
+    # glm53selfcheck1 复用同一组 ENG_*/OFFICIAL_* 参数（OFFICIAL_* 供 #13 Token 对齐）
     if [ -n "${ENG_FILTER:-}" ]; then
         ARGS=(-k "${ENG_FILTER}" "${ARGS[@]}")
     fi
