@@ -63,9 +63,10 @@ def _ttft_row(t: dict) -> str:
         reason = f"（{s['failed']} 失败）"
     elif not t["ttft_pass"]:
         reason = "（超线）"
+    interval_label = f"{t['label']}（{t['interval']}）" if t.get("label") else t["interval"]
     return (
         "<tr>"
-        f"<td>{_esc(t['interval'])}</td><td>{t['output_tokens']}</td>"
+        f"<td>{_esc(interval_label)}</td><td>{t['output_tokens']}</td>"
         f"<td>{t['concurrency']}</td><td>{s['succeeded']}/{s['total']}</td>"
         f"<td>{_ms(s['ttft_avg_ms'])}</td><td>{_ms(s['ttft_p90_ms'])}</td>"
         f"<td class='dim'>{b['ttft_avg']}ms</td><td class='dim'>≤{b['threshold_avg']}ms</td>"
@@ -82,9 +83,10 @@ def _tpot_row(t: dict) -> str:
         reason = f"（{s['failed']} 失败）"
     elif not t["tpot_pass"]:
         reason = "（超线）"
+    interval_label = f"{t['label']}（{t['interval']}）" if t.get("label") else t["interval"]
     return (
         "<tr>"
-        f"<td>{_esc(t['interval'])}</td><td>{t['output_tokens']}</td>"
+        f"<td>{_esc(interval_label)}</td><td>{t['output_tokens']}</td>"
         f"<td>{t['concurrency']}</td><td>{s['succeeded']}/{s['total']}</td>"
         f"<td>{_ms(s['tpot_avg_ms'], 2)}</td><td>{_ms(s['tpot_p50_ms'], 2)}</td><td>{_ms(s['tpot_p90_ms'], 2)}</td>"
         "<td class='dim'>10ms</td><td class='dim'>≤13ms</td>"

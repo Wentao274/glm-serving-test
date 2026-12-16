@@ -1,11 +1,15 @@
-"""TTFT / TPOT 性能基线压测（二、三）：5 个输入长度档位，全部 stream=true。
+"""TTFT / TPOT 性能基线压测（二、三）：输入长度档位可配，全部 stream=true。
 
 测试条件与 PDF 一致：max_tokens=512、并发=10、每档请求数=并发×5（默认 50）。
 判定：TTFT avg≤达标线avg 且 p90≤达标线P90；TPOT avg≤13ms/P50≤16ms/P90≤18ms；
 该档存在失败请求即不达标（红色）。
+档位由 pytest_generate_tests 按 --stress-tiers 动态生成，支持内置 5 档与任意 <N>k
+自定义档（如 Checklist 的 16k/64k/100k），自动映射基线区间。
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 
@@ -29,21 +33,59 @@ TIER_SPECS = [
 
 _TPOT_LIMIT = {"avg": 13.0, "p50": 16.0, "p90": 18.0}
 
+# 基线区间（与 PDF 第二章一致），用于任意自定义档位映射
+_BASELINE_BY_INTERVAL = {
+    "10k - 32k": {"ttft_avg": 2100, "ttft_p90": 3800, "threshold_avg": 2730, "threshold_p90": 5700},
+    "32k - 64k": {"ttft_avg": 2500, "ttft_p90": 4500, "threshold_avg": 3250, "threshold_p90": 6750},
+    "64k - 128k": {"ttft_avg": 2200, "ttft_p90": 4000, "threshold_avg": 2860, "threshold_p90": 6000},
+    "128k - 200k": {"ttft_avg": 4200, "ttft_p90": 6500, "threshold_avg": 5460, "threshold_p90": 9750},
+    "200k+": {"ttft_avg": 6500, "ttft_p90": 10000, "threshold_avg": 8450, "threshold_p90": 15000},
+}
 
-def _selected_specs(cfg: StressConfig) -> list[dict]:
-    wanted = [s.strip() for s in cfg.tiers.split(",") if s.strip()]
-    specs = [s for s in TIER_SPECS if s["label"] in wanted]
-    if not specs:
-        pytest.fail(f"--stress-tiers 无有效档位：{cfg.tiers}（可选 {[s['label'] for s in TIER_SPECS]}）")
-    return specs
+
+def _interval_for(target: int) -> str:
+    if target < 32000:
+        return "10k - 32k"
+    if target < 64000:
+        return "32k - 64k"
+    if target < 128000:
+        return "64k - 128k"
+    if target < 200000:
+        return "128k - 200k"
+    return "200k+"
 
 
-@pytest.mark.parametrize("spec", TIER_SPECS, ids=lambda s: s["label"])
+def _spec_for_label(label: str) -> dict:
+    """内置标签直接返回；任意 Nk 自定义标签按目标 tokens 自动映射基线区间。
+
+    支持 Checklist 口径（如 16k/64k/100k）及任意其他档位（如 256k）。
+    """
+    for spec in TIER_SPECS:
+        if spec["label"] == label:
+            return spec
+    import re
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)k", label)
+    if not m:
+        pytest.fail(f"无效档位标签 '{label}'（内置 {[s['label'] for s in TIER_SPECS]} 或 <N>k 形式）")
+    target = int(float(m.group(1)) * 1000)
+    interval = _interval_for(target)
+    return {"label": label, "interval": interval, "target": target,
+            "baseline": _BASELINE_BY_INTERVAL[interval]}
+
+
+def pytest_generate_tests(metafunc):
+    """按 --stress-tiers 动态生成档位用例（内置档与任意 <N>k 自定义档均可）。"""
+    if metafunc.function is test_stress_ttft_tpot:
+        tiers = (metafunc.config.getoption("--stress-tiers")
+                 or os.environ.get("KST_STRESS_TIERS", "10k,32k,64k,128k,200k"))
+        specs = [_spec_for_label(w.strip()) for w in tiers.split(",") if w.strip()]
+        if not specs:
+            pytest.fail(f"--stress-tiers 无有效档位：{tiers}")
+        metafunc.parametrize("spec", specs, ids=lambda s: s["label"])
+
+
 def test_stress_ttft_tpot(client, rec, settings, stress_cfg, spec):
     """TTFT/TPOT 基线压测（stream=true，max_tokens=512，并发 10，每档 50 请求）"""
-    if spec["label"] not in [s["label"] for s in _selected_specs(stress_cfg)]:
-        pytest.skip(f"档位 {spec['label']} 未在 --stress-tiers 中选择")
-
     prompt_pack = build_tier_prompts(spec["target"], stress_cfg.effective_requests,
                                      shared_prefix=stress_cfg.shared_prefix)
 

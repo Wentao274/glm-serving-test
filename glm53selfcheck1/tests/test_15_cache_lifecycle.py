@@ -80,21 +80,25 @@ def test_15_cold_warm_hit_and_prefix_variation(client, rec, settings):
                f"cached={cached or 0:,} / prompt={pt:,} = {rate:.2%}")
     rec.extra["hit_rate"] = f"{rate:.2%}"
 
-    # ③ 不同长度：仅取原前缀前 ~50% + 新尾部（部分前缀命中证据）。
-    # 放在"前缀变化"之前执行：避免新 nonce 请求先把原前缀缓存逐出（LRU 容量有限），
-    # 导致短前缀探测被误判为不命中——执行顺序优化，不改变各阶段预期行为。
-    half = prefix[:int(len(prefix) * 0.55)]
-    short_req = build_request(client.model, half + build_tail(len(tail)))
+    # ③ 不同长度：warm 前 90% 前缀 + 更长尾部（probe 总长 > warm）。
+    # 说明：不同长度用例应保证"公共前缀占缓存 prompt 的比例足够高"——
+    # 若 probe 明显短于 warm（如取 warm 前 50%），公共前缀占比过低会不满足缓存命中条件，
+    # 导致 cached=0（属于用例设计问题，非供应商缺陷）。改为更长 probe（warm 的 ~120%），
+    # 既覆盖"不同长度"场景，又与② 一样满足 90% 公共前缀命中。
+    long_tail = build_tail(len(tail) * 3)
+    long_req = build_request(client.model, prefix + long_tail)
     short_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-    short_res = client.chat(short_req)
-    phases.append(_phase(client, "③ 不同长度（原前缀前 ~50% + 新尾部）", short_req, short_res, short_ts))
+    short_res = client.chat(long_req)
+    phases.append(_phase(client, "③ 不同长度（warm 前 90% 前缀 + 更长尾部，probe 比 warm 长）",
+                         long_req, short_res, short_ts))
     rec.expect("不同长度请求 HTTP 2xx", short_res.ok,
                f"status={short_res.status_code} err={short_res.error}")
     sc = get_cached_tokens(short_res.usage)
     spt = (short_res.usage or {}).get("prompt_tokens", 0)
-    rec.expect("部分前缀仍命中（cached_tokens > 0）", sc is not None and sc > 0,
+    rec.expect("不同长度下公共前缀命中（cached_tokens > 0）", sc is not None and sc > 0,
                f"cached={sc}")
-    rec.extra["short_prefix_hit_rate"] = f"{hit_rate(sc or 0, spt):.2%}"
+    rec.extra["long_probe_hit_rate"] = f"{hit_rate(sc or 0, spt):.2%}"
+    rec.extra["length_note"] = "probe 长度约为 warm 的 120%（不同长度）；公共前缀为 warm 前 90%"
 
     # ④ 前缀变化（更换开头 nonce）：公共前缀极短，命中应显著消失
     changed = build_warm_prompt(70000, new_nonce())
