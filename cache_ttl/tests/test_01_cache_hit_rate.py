@@ -46,7 +46,8 @@ def test_cache_01_hit_rate(client, rec, smoke_gate, cache_tuning):
         "ts": warm_ts,
         "latency_s": round(warm_res.latency_s, 3),
         "usage": warm_res.usage,
-        "request": redact_request(warm_req),
+        # 请求体保留完整原文（证据完整保存；HTML 由 _MAX_HTML_FIELD 截断展示）
+        "request": warm_req,
         "response": warm_res.response_json if warm_res.response_json is not None else warm_res.raw_text[:2000],
         "curl": build_curl("POST", client.chat_completions_url,
                            client.masked_headers(), redact_request(warm_req)),
@@ -64,7 +65,7 @@ def test_cache_01_hit_rate(client, rec, smoke_gate, cache_tuning):
     probe_req = build_request(client.model, probe_content)
     probe_ts = time.strftime("%Y-%m-%d %H:%M:%S")
     probe_res = client.chat(probe_req)
-    rec.attach_result(redact_request(probe_req), probe_res,
+    rec.attach_result(probe_req, probe_res,
                       client.chat_completions_url, client.masked_headers())
     rec.extra["timeline"] = (f"Warm 完成 {warm_ts} → 等待 {cache_tuning.probe_delay}s（文档步骤②）"
                              f" → Probe 发起 {probe_ts}")

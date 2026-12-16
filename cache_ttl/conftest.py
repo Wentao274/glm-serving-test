@@ -19,10 +19,13 @@ from engineering.core.recorder import CaseRecord, Collector, build_curl
 
 from cache_ttl.core.prompts import get_cached_tokens
 from cache_ttl.core.report import render_cache_html
+from glm53selfcheck1.core.evidence import install_evidence_hook, write_evidence
 
 # 会话级单例（在 pytest_configure 中初始化）
 SETTINGS: Settings | None = None
 COLLECTOR: Collector | None = None
+# 原始证据收集（rec fixture 挂钩 attach_result/attach_raw 时追加，sessionfinish 统一落盘）
+EVIDENCE: list[dict] = []
 
 
 @dataclass
@@ -148,6 +151,7 @@ def rec(request, collector) -> CaseRecord:
         description=doc[0] if doc else "",
         started_at=time.strftime("%Y-%m-%d %H:%M:%S"),
     )
+    install_evidence_hook(record, EVIDENCE)
     node._case_record = record
     yield record
     collector.add(record)
@@ -216,6 +220,8 @@ def pytest_sessionfinish(session, exitstatus):
     payload["meta"] = meta
     data_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     html_path.write_text(render_cache_html(collector, meta), encoding="utf-8")
+    # 原始证据输出：完整请求体（含 70k prompt 全文）、非流式响应、执行日志
+    write_evidence(out_dir, EVIDENCE, collector.records, suite="cache_ttl")
 
     summary = collector.summary()
     judged = [r for r in collector.records

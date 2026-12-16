@@ -19,7 +19,7 @@ from pathlib import Path
 
 _BIG_CONTENT = 200_000  # 大 content 独立保存阈值（字符）
 
-_README = """glm53selfcheck1 原始证据说明
+_README_TEMPLATE = """{suite} 原始证据说明
 ==============================
 
 1. requests.jsonl：每次 API 调用一条完整 JSON 记录：
@@ -33,7 +33,7 @@ _README = """glm53selfcheck1 原始证据说明
    - sse_file：原始 SSE 流文件路径（流式请求）。
    - prompt_file：大 content 全文路径（如有）。
 
-2. selfcheck.log：每用例开始/结束、每请求指标、失败断言与错误详情的执行日志。
+2. {log_name}：每用例开始/结束、每请求指标、失败断言与错误详情的执行日志。
 
 3. responses/<case>__req<seq>.sse：原始 SSE 流（data: chunk 原文，截断 256KB）。
 """
@@ -104,10 +104,13 @@ def _dump_request_body(body: dict, case_id: str, seq: int, ev: Path) -> tuple[di
     return body, prompt_file
 
 
-def write_evidence(out_dir: Path, evidence: list[dict], records: list) -> None:
+def write_evidence(out_dir: Path, evidence: list[dict], records: list,
+                   suite: str = "selfcheck1") -> None:
     ev = out_dir / "evidence"
     ev.mkdir(parents=True, exist_ok=True)
-    (ev / "README.txt").write_text(_README, encoding="utf-8")
+    log_name = f"{suite}.log"
+    (ev / "README.txt").write_text(
+        _README_TEMPLATE.format(suite=suite, log_name=log_name), encoding="utf-8")
     log_lines: list[str] = []
 
     with (ev / "requests.jsonl").open("w", encoding="utf-8") as jf:
@@ -149,6 +152,24 @@ def write_evidence(out_dir: Path, evidence: list[dict], records: list) -> None:
                 log_lines.append(f"{case_id} raw#{seq} {item['method']} status={item['status']} err={item['error']}")
             jf.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
+        # 补充 phases 阶段证据（缓存 warm/probe 等不走 attach_result 的阶段，完整请求体）
+        for rec in records:
+            for ph in (rec.extra or {}).get("phases") or []:
+                req = ph.get("request")
+                if not isinstance(req, dict):
+                    continue
+                body, prompt_file = _dump_request_body(
+                    req, rec.case_id, f"phase_{ph.get('name', 'x')}", ev)
+                record = {
+                    "case_id": rec.case_id, "phase": ph.get("name"),
+                    "ts": ph.get("ts"), "latency_s": ph.get("latency_s"),
+                    "request": body, "prompt_file": prompt_file,
+                    "usage": ph.get("usage"), "response": ph.get("response"),
+                }
+                jf.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                log_lines.append(f"{rec.case_id} phase={ph.get('name')} "
+                                 f"usage={json.dumps(ph.get('usage'), ensure_ascii=False)}")
+
     # 用例结果与失败断言日志
     for rec in records:
         log_lines.append(f"CASE {rec.case_id} outcome={rec.outcome} title={rec.title}")
@@ -158,4 +179,4 @@ def write_evidence(out_dir: Path, evidence: list[dict], records: list) -> None:
         if rec.error:
             log_lines.append(f"  ERROR: {rec.error[:500]}")
 
-    (ev / "selfcheck.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    (ev / log_name).write_text("\n".join(log_lines) + "\n", encoding="utf-8")

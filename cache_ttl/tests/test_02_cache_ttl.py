@@ -61,7 +61,7 @@ def _run_ttl_case(client, rec, cache_tuning, *, interval: float, j: dict) -> Non
     probe_req = build_request(client.model, probe_content)
     probe_ts = time.strftime("%Y-%m-%d %H:%M:%S")
     probe_res = client.chat(probe_req)
-    rec.attach_result(redact_request(probe_req), probe_res,
+    rec.attach_result(probe_req, probe_res,
                       client.chat_completions_url, client.masked_headers())
     rec.extra["timeline"] = (f"Warm 完成 {warm_ts} → Probe 发起 {probe_ts}"
                              f"（实际间隔 {actual:.1f}s，要求 ≥ {interval}s）")

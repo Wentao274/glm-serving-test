@@ -566,8 +566,8 @@ fi
                             : (isStress && stats.ttftmet)
                             ? "<tr><th>TTFT 达标档位</th><td>${stats.ttftmet}</td></tr><tr><th>TPOT 达标档位</th><td>${stats.tpotmet}</td></tr>"
                             : ''
-                        def evidenceRow = (isStress || isSelfcheck)
-                            ? "<tr><th>原始证据</th><td>原始请求数据与执行日志见构建产物 ${params.SUITE}_&lt;时间戳&gt;/evidence/（requests.jsonl / ${isStress ? 'stress.log / shared_prompts / responses' : 'selfcheck.log / prompts / responses'}）</td></tr>"
+                        def evidenceRow = (isStress || isSelfcheck || isCache)
+                            ? "<tr><th>原始证据</th><td>原始请求数据与执行日志见构建产物 ${params.SUITE}_&lt;时间戳&gt;/evidence/（requests.jsonl / ${isStress ? 'stress.log / shared_prompts / responses' : (isSelfcheck ? 'selfcheck.log / prompts / responses' : 'cache_ttl.log / prompts / responses')}）</td></tr>"
                             : ''
 
                         def emailBody = """
