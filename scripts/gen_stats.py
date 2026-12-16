@@ -74,8 +74,8 @@ def stats_cache_ttl(out_dir: str) -> dict:
     }
 
 
-def stats_stress(out_dir: str) -> dict:
-    path = latest(os.path.join(out_dir, "stress_*", "summary.json"))
+def stats_stress(out_dir: str, suite: str = "stress") -> dict:
+    path = latest(os.path.join(out_dir, f"{suite}_*", "summary.json"))
     if not path:
         return {}
     with open(path, encoding="utf-8") as f:
@@ -85,6 +85,9 @@ def stats_stress(out_dir: str) -> dict:
     passed = sum(1 for j in judged if j.get("passed") is True)
     total_j = len(judged)
     rate = round(passed / total_j * 100, 2) if total_j else 0.0
+    # TTFT/TPOT 达标档数（glm53stresscheck1 邮件汇总行；键名不含下划线）
+    ttft_j = summary.get("judgments", {}).get("ttft", [])
+    tpot_j = summary.get("judgments", {}).get("tpot", [])
     return {
         "total": summary.get("total_requests", 0),
         "passed": passed,
@@ -92,6 +95,8 @@ def stats_stress(out_dir: str) -> dict:
         "skipped": 0,
         "errors": summary.get("quality_incident_count", 0),
         "rate": rate,
+        "ttftmet": f"{sum(1 for j in ttft_j if j.get('passed') is True)}/{len(ttft_j)}",
+        "tpotmet": f"{sum(1 for j in tpot_j if j.get('passed') is True)}/{len(tpot_j)}",
     }
 
 
@@ -102,7 +107,7 @@ def main() -> int:
     elif suite == "cache_ttl":
         stats = stats_cache_ttl(out_dir)
     else:
-        stats = stats_stress(out_dir)
+        stats = stats_stress(out_dir, suite)
     stats["result"] = "PASS" if exit_code == 0 else "FAIL"
     stats["suite"] = suite
 

@@ -65,6 +65,6 @@ def from_pytest_config(config) -> Settings:
         official_api_key=opt("--official-api-key", "KST_OFFICIAL_API_KEY"),
         official_model=opt("--official-model", "KST_OFFICIAL_MODEL"),
         timeout=float(opt("--timeout", "KST_TIMEOUT", 600.0) or 600.0),
-        include_heavy=bool(config.getoption("--include-heavy")),
+        include_heavy=bool(config.getoption("--include-heavy", False)),
         report_dir=opt("--report-dir", "KST_REPORT_DIR", "reports") or "reports",
     )

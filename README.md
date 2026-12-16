@@ -18,6 +18,9 @@ GLM-5.3 供应商自测基线 — **功能兼容性验收 + 缓存基线验收 +
 ├── glm53selfcheck1/        # 自测二功能兼容性验收（1201 五、16 检查项，Chat/Responses/Messages 三协议全量）
 │   ├── core/               #   helpers + protocols（三协议端点自动推导与 Responses/Messages 客户端）+ 模块标题
 │   └── tests/              #   test_00 冒烟 + test_01~test_16（编号 = 检查项序号）
+├── glm53stresscheck1/      # 性能基线验收（1201 二 TTFT、三 TPOT，全部 stream=true）
+│   ├── core/               #   prompts（分档构造）/ stress（并发执行）/ metrics（统计）/ report（两段结论表）
+│   └── tests/              #   test_stress_ttft_tpot（10k/32k/64k/128k/200k 五档）
 └── reports/                # 测试报告输出（gitignore）
 ```
 
@@ -164,11 +167,39 @@ python run_tests.py glm53selfcheck1 \
 
 **官方双跑对比**：`glm53selfcheck1` 支持 `COMPARE_OFFICIAL`——同一套用例在官方渠道再跑一遍（`KST_LANE=official`，报告名 `*_official_selfcheck1_report_*.html`），`scripts/gen_compare.py <out_root> glm53selfcheck1` 生成 `<model>_compare_<时间戳>.html`（左右双通道，16 检查项分组，双均通过/仅供应商失败/仅官方失败/双均失败汇总，支持"仅看不一致"过滤）。Jenkins 侧 `SUITE=glm53selfcheck1` + `COMPARE_OFFICIAL=true` + 配置 `OFFICIAL_*` 即可触发；#13 输入 Token 对齐在官方通道因无对照端而 SKIPPED（属预期）。
 
+## 性能基线验收覆盖项（1201 二 TTFT、三 TPOT）
+
+套件 `glm53stresscheck1`：全部 **stream=true（SSE 流式）**，`max_tokens=512`，并发=10，每档请求数=并发×5（默认 50）。
+
+| 输入档位（区间下限） | PDF 区间 | TTFT 基线 avg/P90 | 达标线 avg(×1.3)/P90(×1.5) |
+|---|---|---|---|
+| 10k | 10k - 32k | 2100 / 3800ms | 2730 / 5700ms |
+| 32k | 32k - 64k | 2500 / 4500ms | 3250 / 6750ms |
+| 64k | 64k - 128k | 2200 / 4000ms | 2860 / 6000ms |
+| 128k | 128k - 200k | 4200 / 6500ms | 5460 / 9750ms |
+| 200k | 200k+ | 6500 / 10000ms | 8450 / 15000ms |
+
+TPOT 基线（统一适用于各档）：avg 10ms（≤13ms）、P50 12ms（≤16ms）、P90 15ms（≤18ms）。TPOT 口径：`(总耗时 − TTFT) / (completion_tokens − 1)`。
+
+**判定规则**：TTFT 档 `avg ≤ 达标线avg 且 p90 ≤ 达标线P90`；TPOT 档 `avg≤13 且 P50≤16 且 P90≤18`；**该档存在失败请求（非 2xx/流中断）即不达标（红色）**，达标为绿色。
+
+**预热环节**：每档正式压测前，先执行 N 个与正式请求同构的预热请求（`--stress-warmup-requests`，默认 5，0=不预热）——促使前缀缓存建立并消除冷启动影响，**预热请求不计入统计**（每档明细中单独标注预热数与成功数）。
+
+**报告两部分**：第一部分 TTFT 基线测试结论表（输入区间/输出长度/并发数/请求数/实测 avg、p90/基线 avg、p90/达标线 avg、p90/测试结论）；第二部分 TPOT 基线测试结论表（同构 + avg/P50/P90 三指标与基线/达标线）；第三部分每档请求明细（TTFT/TPOT/completion/prompt_tokens/cached_tokens/错误）。输出 `reports/glm53stresscheck1_<时间戳>/`：`<model>_stress_report_<时间戳>.html` + `report_data.json` + `summary.json`。
+
+```bash
+python run_tests.py glm53stresscheck1 \
+    --base-url https://vendor.example.com/v1 --api-key sk-xxx --model glm-5.3
+# 可选：--stress-tiers 10k,32k,64k,128k,200k --stress-concurrency 10 \
+#       --stress-requests-per-tier 50 --stress-output-tokens 512 --stress-no-shared-prefix
+```
+
 ## Jenkins 远程触发
 
 根目录 `Jenkinsfile` 为声明式流水线（choice 参数 `SUITE` 选择套件）：
 
-- **套件选择**:`SUITE=engineering`（1116 功能兼容性验收，含可选原厂对比）/ `SUITE=cache_ttl`（缓存基线验收，不比对官方）/ `SUITE=glm53selfcheck1`（1201 自测二功能兼容性验收，OFFICIAL_* 用于 #13 Token 对齐及 COMPARE_OFFICIAL 双跑对比）
+- **套件选择**:`SUITE=engineering`（1116 功能兼容性验收，含可选原厂对比）/ `SUITE=cache_ttl`（缓存基线验收，不比对官方）/ `SUITE=glm53selfcheck1`（1201 自测二功能兼容性验收，OFFICIAL_* 用于 #13 Token 对齐及 COMPARE_OFFICIAL 双跑对比）/ `SUITE=glm53stresscheck1`（1201 二 TTFT、三 TPOT 性能基线验收，不比对官方）
+- **性能基线参数**:`STRESS_TIERS`/`STRESS_CONCURRENCY`/`STRESS_REQUESTS_PER_TIER`/`STRESS_OUTPUT_TOKENS`/`STRESS_NO_SHARED_PREFIX`
 - **公共参数**:`TESTER`/`MODEL`/`BASE_URL`/`API_KEY`
 - **engineering / glm53selfcheck1 参数**:`ENG_FILTER`(-k 过滤）/`VENDOR_INCLUDE_HEAVY`/`OFFICIAL_INCLUDE_HEAVY`/`OFFICIAL_*`/`COMPARE_OFFICIAL`/`COMPARE_FILTER`（后两项 = 双跑对比开关与范围）
 - **cache_ttl 参数**:`CACHE_FILTER`/`CACHE_INCLUDE_HEAVY`(CACHE-03 600s)/`CACHE_WARM_TOKENS`/`CACHE_PROBE_DELAY`/`CACHE_TTL_INTERVAL`/`CACHE_TTL_FULL_INTERVAL`
@@ -200,4 +231,4 @@ curl -X POST "https://<jenkins>/job/<job-name>/buildWithParameters?token=gst-tri
 - 缓存基线（cache_ttl）单轮默认消耗约 28 万 tokens（2 用例 × warm+probe 各 ~70k，其中 probe 前缀命中）；CACHE-03 另加约 14 万 + 10 分钟挂起。请确认测试账户额度充足。
 - 缓存命中率/TTL 实测依赖供应商前缀缓存实现；并发高峰期或缓存容量不足时命中率可能波动，不命中时按不达标判定。
 - glm53selfcheck1 的 Responses/Messages 用例统一 SKIPPED 占位（未交付协议须事前确认不适用）；#13 输入 Token 强校验需配置 OFFICIAL_* 才执行，未配置时 SKIPPED 不计通过。
-- 本工程覆盖「三、缓存基线」（1116）与「四、功能兼容性要求」（1116）及「五、功能兼容性要求」（1201）;TTFT/TPOT 基线、效果评测集不在本工程范围。
+- 本工程覆盖「三、缓存基线」（1116）与「四、功能兼容性要求」（1116）及「二、TTFT 基线」「三、TPOT 基线」「五、功能兼容性要求」（1201）；效果评测集不在本工程范围。

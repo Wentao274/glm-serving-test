@@ -8,7 +8,7 @@ pipeline {
     }
 
     parameters {
-        choice(name: 'SUITE', choices: ['engineering', 'cache_ttl', 'glm53selfcheck1'], description: '测试套件：engineering=功能兼容性验收（1116 四）/ cache_ttl=缓存基线验收（三）/ glm53selfcheck1=自测二功能兼容性验收（1201 五、16 检查项）')
+        choice(name: 'SUITE', choices: ['glm53selfcheck1', 'engineering', 'cache_ttl', 'glm53stresscheck1'], description: '测试套件（默认 glm53selfcheck1）：glm53selfcheck1=自测二功能兼容性验收（1201 五）/ engineering=功能兼容性验收（1116 四）/ cache_ttl=缓存基线验收（三）/ glm53stresscheck1=性能基线验收（1201 二 TTFT、三 TPOT）')
         string(name: 'TESTER', defaultValue: 'liwt', description: '测试人员名称（必填）')
         string(name: 'MODEL', defaultValue: 'glm-5.3', description: '被测供应商模型名（必填，即 /v1/models 返回的 id 或供应商约定名）')
         string(name: 'BASE_URL', defaultValue: 'https://codingplan-staging.alayanew.com:26443', description: '供应商 API 根地址（默认 https://codingplan-staging.alayanew.com:26443，可覆盖；可不带 /v1，流水线自动拼接）')
@@ -20,7 +20,7 @@ pipeline {
         booleanParam(name: 'OFFICIAL_INCLUDE_HEAVY', defaultValue: false, description: '官方侧：运行重负载用例（不开启则官方侧 heavy 用例标记为 SKIPPED 跳过）')
         string(name: 'OFFICIAL_BASE_URL', defaultValue: 'https://open.bigmodel.cn/api', description: '官方 API 统一根地址（默认智谱 https://open.bigmodel.cn/api，可覆盖；三协议端点自动拼接：Chat→/paas/v4/chat/completions、Responses→/v1/responses、Messages→/anthropic/v1/messages。用于 #4 采样对照、COMPARE_OFFICIAL 双跑及 #13 输入 Token 对齐')
         password(name: 'OFFICIAL_API_KEY', defaultValue: '', description: '官方 API Key（可选）')
-        string(name: 'OFFICIAL_MODEL', defaultValue: '', description: '官方模型名（可选）')
+        string(name: 'OFFICIAL_MODEL', defaultValue: 'glm-5.3', description: '官方模型名（默认 glm-5.3，可覆盖为其他原厂模型 id，以官方 /models 返回为准）')
         booleanParam(name: 'COMPARE_OFFICIAL', defaultValue: false, description: '开启后全量用例在官方渠道再跑一遍并逐用例对比（默认不比对；需配置 OFFICIAL_*）')
         string(name: 'COMPARE_FILTER', defaultValue: '', description: '对比模式的用例范围（-k 表达式，空=全量；设置后两侧均按此范围执行。示例："test_05 or test_07" 只对比流式计量与工具调用）')
 
@@ -31,6 +31,14 @@ pipeline {
         string(name: 'CACHE_PROBE_DELAY', defaultValue: '30', description: 'warm 后 probe 前等待秒数（文档步骤②，默认 30）')
         string(name: 'CACHE_TTL_INTERVAL', defaultValue: '60', description: 'CACHE-02 TTL 间隔秒数（达标线 ≥60s，默认 60）')
         string(name: 'CACHE_TTL_FULL_INTERVAL', defaultValue: '600', description: 'CACHE-03 TTL 间隔秒数（基线参考 600s，默认 600）')
+
+        // ---------------- 性能基线参数（SUITE=glm53stresscheck1 时生效） ----------------
+        string(name: 'STRESS_TIERS', defaultValue: '10k,32k,64k,128k,200k', description: '输入长度档位（逗号分隔，区间下限），默认 10k,32k,64k,128k,200k')
+        string(name: 'STRESS_CONCURRENCY', defaultValue: '10', description: '并发数（默认 10，与 PDF 测试条件一致）')
+        string(name: 'STRESS_REQUESTS_PER_TIER', defaultValue: '', description: '每档请求数（默认=并发数×5，即 50；可覆盖）')
+        string(name: 'STRESS_OUTPUT_TOKENS', defaultValue: '512', description: 'max_tokens 输出长度（默认 512，与 PDF 一致）')
+        string(name: 'STRESS_WARMUP_REQUESTS', defaultValue: '5', description: '每档预热请求数（与正式请求同构、促使前缀缓存建立并消除冷启动，不计入统计；默认 5，0=不预热）')
+        booleanParam(name: 'STRESS_NO_SHARED_PREFIX', defaultValue: false, description: '每请求全独立 prompt（不共享前缀，测冷启动 TTFT；默认共享 95% 前缀利用缓存降本）')
 
         // ---------------- 通用 ----------------
         string(name: 'DESCRIPTION', defaultValue: '', description: '被测服务的描述信息（仅用于邮件展示）')
@@ -78,6 +86,13 @@ pipeline {
                         println("Warm 规模:    ${params.CACHE_WARM_TOKENS} tokens")
                         println("Probe 等待:   ${params.CACHE_PROBE_DELAY}s")
                         println("TTL 间隔:     ${params.CACHE_TTL_INTERVAL}s / 基线参考 ${params.CACHE_TTL_FULL_INTERVAL}s")
+                    } else if (params.SUITE == 'glm53stresscheck1') {
+                        println("输入档位:     ${params.STRESS_TIERS}")
+                        println("并发数:       ${params.STRESS_CONCURRENCY}")
+                        println("每档请求数:   ${params.STRESS_REQUESTS_PER_TIER ?: '(并发×5)'}")
+                        println("输出长度:     ${params.STRESS_OUTPUT_TOKENS}")
+                        println("每档预热:     ${params.STRESS_WARMUP_REQUESTS} 请求（不计入统计）")
+                        println("独立 prompt:  ${params.STRESS_NO_SHARED_PREFIX}")
                     } else if (params.SUITE == 'glm53selfcheck1') {
                         println("用例过滤:     ${params.ENG_FILTER ?: '(全量)'}")
                         println("重负载(#9/#11/#15):  ${params.VENDOR_INCLUDE_HEAVY}")
@@ -336,6 +351,42 @@ ENDSSH"""
             }
         }
 
+        stage('运行性能基线验收(TTFT/TPOT)') {
+            when {
+                expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE == 'glm53stresscheck1' }
+            }
+            steps {
+                script {
+                    def apiKey = params.API_KEY?.toString()?.trim()
+                    if (!apiKey) { apiKey = 'EMPTY' }
+                    sshagent(credentials: ["${SSH_CREDENTIALS}"]) {
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                            sh """
+ssh -o StrictHostKeyChecking=no ${REMOTE_USER}@${REMOTE_HOST} << 'ENDSSH'
+set -e
+cd ${params.WORK_DIR}
+mkdir -p ${BUILD_OUTPUT_DIR}
+
+export SUITE="glm53stresscheck1"
+export KST_BASE_URL="${env.BASE_URL_V1}"
+export KST_API_KEY="${apiKey}"
+export KST_MODEL="${params.MODEL}"
+export KST_OUT_DIR="${params.WORK_DIR}/${BUILD_OUTPUT_DIR}"
+export STRESS_TIERS="${params.STRESS_TIERS}"
+export STRESS_CONCURRENCY="${params.STRESS_CONCURRENCY}"
+export STRESS_REQUESTS_PER_TIER="${params.STRESS_REQUESTS_PER_TIER}"
+export STRESS_OUTPUT_TOKENS="${params.STRESS_OUTPUT_TOKENS}"
+export STRESS_WARMUP_REQUESTS="${params.STRESS_WARMUP_REQUESTS}"
+export STRESS_NO_SHARED_PREFIX="${params.STRESS_NO_SHARED_PREFIX}"
+
+bash scripts/run_suite.sh
+ENDSSH"""
+                        }
+                    }
+                }
+            }
+        }
+
         stage('官方渠道对比执行') {
             when {
                 expression { env.CONNECTIVITY_FAILED != 'true' && params.SUITE in ['engineering', 'glm53selfcheck1'] && params.COMPARE_OFFICIAL }
@@ -444,8 +495,8 @@ fi
                             }
                         }
                         def compareSection = ''
-                        if (params.SUITE == 'cache_ttl') {
-                            // cache_ttl 套件不与官方比对
+                        if (params.SUITE in ['cache_ttl', 'glm53stresscheck1']) {
+                            // cache_ttl / glm53stresscheck1 套件不与官方比对
                             compareSection = ''
                         } else if (!cmp && params.COMPARE_OFFICIAL) {
                             // 显式说明官方对比缺失原因，便于排查（不再静默省略）
@@ -486,25 +537,34 @@ fi
                         def bannerColor = (resultLabel == 'PASS') ? '#4CAF50' : '#f44336'
                         def isCache = (params.SUITE == 'cache_ttl')
                         def isSelfcheck = (params.SUITE == 'glm53selfcheck1')
+                        def isStress = (params.SUITE == 'glm53stresscheck1')
                         def suiteLabel = isCache ? '缓存基线验收 (cache_ttl)'
                             : isSelfcheck ? '自测二功能兼容性验收 (glm53selfcheck1，1201 五、16 检查项)'
+                            : isStress ? '性能基线验收 (glm53stresscheck1，1201 二 TTFT、三 TPOT)'
                             : '功能兼容性验收 (engineering)'
                         def subjectLabel = isCache ? 'GLM-5.3缓存基线验收'
                             : isSelfcheck ? 'GLM-5.3自测二功能兼容性验收'
+                            : isStress ? 'GLM-5.3性能基线验收'
                             : 'GLM-5.3功能兼容性验收'
                         def filterRow = isCache
                             ? "<tr><th>用例过滤</th><td>${params.CACHE_FILTER ?: '(全量)'}</td></tr>"
+                            : isStress
+                            ? "<tr><th>输入档位</th><td>${params.STRESS_TIERS}</td></tr>"
                             : "<tr><th>用例过滤</th><td>${params.ENG_FILTER ?: '(全量)'}</td></tr>"
                         def heavyRow = isCache
                             ? "<tr><th>TTL 600s 基线参考用例</th><td>${params.CACHE_INCLUDE_HEAVY ? '执行' : '跳过（CACHE-03 SKIPPED）'}</td></tr>"
                             : isSelfcheck
-                            ? "<tr><th>重负载用例</th><td>#9 oversized(约21万tokens) + #11 一小时流式 + #15 缓存生命周期(约38.5万tokens): ${params.VENDOR_INCLUDE_HEAVY}；官方对照端(#13 Token 对齐): ${params.OFFICIAL_BASE_URL ? '已配置' : '未配置（#13 SKIPPED）'}</td></tr>"
+                            ? "<tr><th>重负载用例</th><td>#11 一小时流式 + #15 缓存生命周期(约38.5万tokens): ${params.VENDOR_INCLUDE_HEAVY}；官方对照端(#13 Token 对齐): ${params.OFFICIAL_BASE_URL ? '已配置' : '未配置（#13 SKIPPED）'}</td></tr>"
+                            : isStress
+                            ? "<tr><th>压测参数</th><td>输出 ${params.STRESS_OUTPUT_TOKENS} tokens / 并发 ${params.STRESS_CONCURRENCY} / 每档请求 ${params.STRESS_REQUESTS_PER_TIER ?: '并发×5'} / 共享前缀 ${!params.STRESS_NO_SHARED_PREFIX}</td></tr>"
                             : "<tr><th>重负载用例</th><td>供应商: ${params.VENDOR_INCLUDE_HEAVY} / 官方: ${params.OFFICIAL_INCLUDE_HEAVY}</td></tr>"
                         def cacheParamRow = isCache
                             ? "<tr><th>缓存测试参数</th><td>warm=${params.CACHE_WARM_TOKENS} tokens / probe 等待=${params.CACHE_PROBE_DELAY}s / TTL 间隔=${params.CACHE_TTL_INTERVAL}s / 基线参考=${params.CACHE_TTL_FULL_INTERVAL}s</td></tr>"
                             : ''
                         def baselineRow = (isCache && stats.baselinetotal)
                             ? "<tr><th>基线满足</th><td>${stats.baselinemet}/${stats.baselinetotal} 项满足（命中率 ≥80% / TTL ≥60s 仍命中）</td></tr>"
+                            : (isStress && stats.ttftmet)
+                            ? "<tr><th>TTFT 达标档位</th><td>${stats.ttftmet}</td></tr><tr><th>TPOT 达标档位</th><td>${stats.tpotmet}</td></tr>"
                             : ''
 
                         def emailBody = """

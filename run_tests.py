@@ -24,6 +24,7 @@ SUITES = {
     "engineering": "engineering/tests",
     "cache_ttl": "cache_ttl/tests",
     "glm53selfcheck1": "glm53selfcheck1/tests",
+    "glm53stresscheck1": "glm53stresscheck1/tests",
 }
 
 

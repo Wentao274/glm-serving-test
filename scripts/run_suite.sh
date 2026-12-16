@@ -7,6 +7,8 @@
 #                   / CACHE_TTL_INTERVAL / CACHE_TTL_FULL_INTERVAL
 # glm53selfcheck1 可选：与 engineering 相同的 ENG_* / OFFICIAL_* 环境变量
 #                   （OFFICIAL_* 用于 #13 输入 Token 专项对齐对照端，未配置则 #13 SKIPPED）
+# glm53stresscheck1 可选：STRESS_TIERS / STRESS_CONCURRENCY / STRESS_REQUESTS_PER_TIER
+#                   / STRESS_OUTPUT_TOKENS / STRESS_NO_SHARED_PREFIX / STRESS_WARMUP_REQUESTS
 set -u
 cd "$(dirname "$0")/.."
 
@@ -32,8 +34,8 @@ fi
 : "${KST_OUT_DIR:?missing KST_OUT_DIR}"
 mkdir -p "${KST_OUT_DIR}"
 
-if [ "${SUITE}" != "engineering" ] && [ "${SUITE}" != "cache_ttl" ] && [ "${SUITE}" != "glm53selfcheck1" ]; then
-    echo "未知 SUITE: ${SUITE}（本仓库支持 engineering / cache_ttl / glm53selfcheck1）" >&2
+if [ "${SUITE}" != "engineering" ] && [ "${SUITE}" != "cache_ttl" ] && [ "${SUITE}" != "glm53selfcheck1" ] && [ "${SUITE}" != "glm53stresscheck1" ]; then
+    echo "未知 SUITE: ${SUITE}（本仓库支持 engineering / cache_ttl / glm53selfcheck1 / glm53stresscheck1）" >&2
     exit 2
 fi
 
@@ -75,6 +77,25 @@ elif [ "${SUITE}" = "cache_ttl" ]; then
     fi
     if [ -n "${CACHE_TTL_FULL_INTERVAL:-}" ]; then
         ARGS+=(--ttl-full-interval "${CACHE_TTL_FULL_INTERVAL}")
+    fi
+elif [ "${SUITE}" = "glm53stresscheck1" ]; then
+    if [ -n "${STRESS_TIERS:-}" ]; then
+        ARGS+=(--stress-tiers "${STRESS_TIERS}")
+    fi
+    if [ -n "${STRESS_CONCURRENCY:-}" ]; then
+        ARGS+=(--stress-concurrency "${STRESS_CONCURRENCY}")
+    fi
+    if [ -n "${STRESS_REQUESTS_PER_TIER:-}" ]; then
+        ARGS+=(--stress-requests-per-tier "${STRESS_REQUESTS_PER_TIER}")
+    fi
+    if [ -n "${STRESS_OUTPUT_TOKENS:-}" ]; then
+        ARGS+=(--stress-output-tokens "${STRESS_OUTPUT_TOKENS}")
+    fi
+    if [ -n "${STRESS_WARMUP_REQUESTS:-}" ]; then
+        ARGS+=(--stress-warmup-requests "${STRESS_WARMUP_REQUESTS}")
+    fi
+    if [ "${STRESS_NO_SHARED_PREFIX:-false}" = "true" ]; then
+        ARGS+=(--stress-no-shared-prefix)
     fi
 fi
 
