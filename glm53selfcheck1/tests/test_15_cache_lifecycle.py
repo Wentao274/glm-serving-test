@@ -78,27 +78,14 @@ def test_15_cold_warm_hit_and_prefix_variation(client, rec, settings):
                f"cached={cached or 0:,} / prompt={pt:,} = {rate:.2%}")
     rec.extra["hit_rate"] = f"{rate:.2%}"
 
-    # ③ 前缀变化（更换开头 nonce）：公共前缀极短，命中应显著消失
-    changed = build_warm_prompt(70000, new_nonce())
-    _, changed_tail = split_prefix_tail(changed, 0.9)
-    changed_req = build_request(client.model, changed[:int(len(changed) * 0.9)] + build_tail(len(changed_tail)))
-    changed_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-    changed_res = client.chat(changed_req)
-    phases.append(_phase(client, "③ 前缀变化（新 nonce 开头）", changed_req, changed_res, changed_ts))
-    rec.expect("前缀变化请求 HTTP 2xx", changed_res.ok,
-               f"status={changed_res.status_code} err={changed_res.error}")
-    cc = get_cached_tokens(changed_res.usage)
-    cpt = (changed_res.usage or {}).get("prompt_tokens", 0)
-    rec.expect("前缀变化后命中率 < 20%（前缀缓存按前缀匹配）",
-               hit_rate(cc or 0, cpt) < 0.20,
-               f"cached={cc or 0:,} / prompt={cpt:,} = {hit_rate(cc or 0, cpt):.2%}")
-
-    # ④ 不同长度：仅取原前缀前 50% + 新尾部（部分前缀命中证据）
+    # ③ 不同长度：仅取原前缀前 ~50% + 新尾部（部分前缀命中证据）。
+    # 放在"前缀变化"之前执行：避免新 nonce 请求先把原前缀缓存逐出（LRU 容量有限），
+    # 导致短前缀探测被误判为不命中——执行顺序优化，不改变各阶段预期行为。
     half = prefix[:int(len(prefix) * 0.55)]
     short_req = build_request(client.model, half + build_tail(len(tail)))
     short_ts = time.strftime("%Y-%m-%d %H:%M:%S")
     short_res = client.chat(short_req)
-    phases.append(_phase(client, "④ 不同长度（原前缀前 ~50% + 新尾部）", short_req, short_res, short_ts))
+    phases.append(_phase(client, "③ 不同长度（原前缀前 ~50% + 新尾部）", short_req, short_res, short_ts))
     rec.expect("不同长度请求 HTTP 2xx", short_res.ok,
                f"status={short_res.status_code} err={short_res.error}")
     sc = get_cached_tokens(short_res.usage)
@@ -106,7 +93,22 @@ def test_15_cold_warm_hit_and_prefix_variation(client, rec, settings):
     rec.expect("部分前缀仍命中（cached_tokens > 0）", sc is not None and sc > 0,
                f"cached={sc}")
     rec.extra["short_prefix_hit_rate"] = f"{hit_rate(sc or 0, spt):.2%}"
-    rec.extra["timeline"] = f"冷请求 {cold_ts} → +30s → Probe {probe_ts} → 前缀变化 {changed_ts} → 不同长度 {short_ts}"
+
+    # ④ 前缀变化（更换开头 nonce）：公共前缀极短，命中应显著消失
+    changed = build_warm_prompt(70000, new_nonce())
+    _, changed_tail = split_prefix_tail(changed, 0.9)
+    changed_req = build_request(client.model, changed[:int(len(changed) * 0.9)] + build_tail(len(changed_tail)))
+    changed_ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    changed_res = client.chat(changed_req)
+    phases.append(_phase(client, "④ 前缀变化（新 nonce 开头）", changed_req, changed_res, changed_ts))
+    rec.expect("前缀变化请求 HTTP 2xx", changed_res.ok,
+               f"status={changed_res.status_code} err={changed_res.error}")
+    cc = get_cached_tokens(changed_res.usage)
+    cpt = (changed_res.usage or {}).get("prompt_tokens", 0)
+    rec.expect("前缀变化后命中率 < 20%（前缀缓存按前缀匹配）",
+               hit_rate(cc or 0, cpt) < 0.20,
+               f"cached={cc or 0:,} / prompt={cpt:,} = {hit_rate(cc or 0, cpt):.2%}")
+    rec.extra["timeline"] = f"冷请求 {cold_ts} → +30s → Probe {probe_ts} → 不同长度 {short_ts} → 前缀变化 {changed_ts}"
 
 
 @pytest.mark.heavy

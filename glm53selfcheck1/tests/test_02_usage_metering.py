@@ -96,7 +96,7 @@ def test_02_stream_final_usage(client, rec):
 
 def test_02_responses_usage(responses_client, rec):
     """Responses：input/output/total 齐全且不重复累计；缓存读取按 input_tokens_details.cached_tokens 核对"""
-    req = {"model": responses_client.model, "input": "请用三句话介绍杭州。", "max_output_tokens": 1024}
+    req = {"model": responses_client.model, "input": "请用三句话介绍杭州。", "max_output_tokens": 8192}
     result = responses_client.chat(req)
     rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")

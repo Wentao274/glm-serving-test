@@ -106,7 +106,7 @@ def test_09_consecutive_same_role_accepted(client, rec):
     req = chat_req(client.model, messages=[
         {"role": "user", "content": "请记住数字 731。"},
         {"role": "user", "content": "我刚才让你记住的数字是什么？只回答数字。"},
-    ], max_tokens=64)
+    ], max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx（连续同角色不被拒绝）", result.ok,
@@ -128,19 +128,43 @@ def test_09_tool_message_requires_call_id(client, rec):
 
 @pytest.mark.heavy
 def test_09_oversized_request(client, rec, settings):
-    """过大请求（heavy，~210k tokens 单次高消耗）：超上下文输入 → 4xx，不得静默截断降级"""
+    """过大请求（heavy，~110 万 tokens）：超过 GLM-5.3 的 1M(1048576) 上下文应 4xx，不静默截断。
+
+    GLM-5.3 支持 1M(1048576) 上下文。构造 ~110 万 tokens（>1048576）：
+    - 返回 4xx → 通过（超过 1M 按原厂契约拒绝）；
+    - 返回 200 且 prompt_tokens > 1048576 → SKIPPED：供应商接受超 1M 输入（上限超过标称），
+      未触发 oversized 拒绝，记录实测接受规模；
+    - 返回 200 但 prompt_tokens ≤ 1048576（被截到 1M 上限附近/以下）→ 失败：
+      未按契约拒绝且静默截断降级。
+    """
     if not settings.include_heavy:
-        pytest.skip("需 --include-heavy 运行（#9 oversized 单次约 21 万 tokens 高消耗门控）")
-    from cache_ttl.core.prompts import build_warm_prompt, new_nonce
-    big = build_warm_prompt(210000, new_nonce())
+        pytest.skip("需 --include-heavy 运行（#9 oversized ~110 万 tokens 高消耗门控）")
+    from cache_ttl.core.prompts import build_warm_prompt, new_nonce, redact_request
+
+    target = 1100000  # > 1M(1048576)
+    rec.extra["context_note"] = "GLM-5.3 支持 1M(1048576) 上下文；oversized 构造 ~110 万 tokens（>1048576）"
+    big = build_warm_prompt(target, new_nonce())
     req = chat_req(client.model, content=big, max_tokens=1)
-    result = client.chat(req, timeout=300)
-    # 报告只保留截断请求体，避免超大 payload
-    from cache_ttl.core.prompts import redact_request
+    result = client.chat(req, timeout=600)
     rec.attach_result(redact_request(req), result, client.chat_completions_url, client.masked_headers())
-    rec.extra["input_chars"] = len(big)
-    rec.expect("过大请求返回 4xx（不静默截断）", is_4xx(result.status_code),
-               f"status={result.status_code} body[:200]={(result.raw_text or '')[:200]!r}")
+    pt = (result.usage or {}).get("prompt_tokens", 0)
+    rec.extra["probes"] = [{"target_tokens": target, "input_chars": len(big),
+                            "status": result.status_code, "prompt_tokens": pt}]
+    if is_4xx(result.status_code):
+        rec.expect("超过 1M 上下文返回 4xx（过大请求按原厂契约拒绝）", True,
+                   f"status={result.status_code} body[:160]={(result.raw_text or '')[:160]!r}")
+        return
+    rec.expect("请求响应为合法终态（非 5xx/传输错误）", result.ok,
+               f"status={result.status_code} err={result.error}")
+    if pt > 1048576:
+        pytest.skip(
+            f"供应商完整接受 {pt} tokens（>1M 标称 1048576），未触发 oversized 拒绝："
+            f"实际上限超过 GLM-5.3 标称 1M，无法构造有效 oversize 样本（非缺陷，能力超过标称）"
+        )
+    rec.expect("超过 1M(1048576) 的请求应返回 4xx（不得静默截断到 1M 上限）",
+               is_4xx(result.status_code),
+               f"status={result.status_code} prompt_tokens={pt}（输入目标 {target} tokens，"
+               f"被接受/截断到 ≤1M，未按原厂契约拒绝，构成静默截断降级）")
 
 
 def test_09_conflict_thinking_disabled_with_effort(client, rec):

@@ -71,7 +71,7 @@ def test_01_responses_nonstream(responses_client, rec):
     req = {"model": responses_client.model,
            "input": "用一句话介绍你自己。",
            "instructions": "你是乐于助人的助手。",
-           "max_output_tokens": 1024}
+           "max_output_tokens": 8192}
     result = responses_client.chat(req)
     rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -99,7 +99,7 @@ def test_01_responses_nonstream(responses_client, rec):
 def test_01_responses_stream(responses_client, rec):
     """Responses 流式：创建事件/正文增量/completed 终态，SSE 格式正确"""
     req = {"model": responses_client.model, "input": "用一句话介绍你自己。",
-           "max_output_tokens": 1024, "stream": True}
+           "max_output_tokens": 8192, "stream": True}
     result = responses_client.chat(req)
     rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")

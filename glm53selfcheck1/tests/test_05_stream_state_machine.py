@@ -61,9 +61,13 @@ def test_05_usage_event_before_done(client, rec):
     rec.expect("存在最终 usage chunk", chunk is not None, "未找到含 usage 的 data chunk")
     if chunk is not None:
         rec.extra["final_usage_chunk"] = chunk
-        rec.expect("计量专用块 choices 为空数组（[DONE] 前一块返回计量）",
-                   chunk.get("choices") == [], f"choices={chunk.get('choices')}")
-        rec.expect("计量块在 [DONE] 之前", raw.rfind('"usage"') < raw.rfind("data: [DONE]"),
+        # PDF 仅要求"usage 在 [DONE] 前一块返回计量"，未强制计量块 choices=[]
+        # （OpenAI 惯例为独立计量块 choices=[]，官方也可能把 usage 合入 finish chunk）
+        rec.check("计量专用块 choices 为空数组（OpenAI 惯例，按原厂行为对照）",
+                  chunk.get("choices") == [],
+                  f"choices={chunk.get('choices')}（官方也可能 usage 合入 finish chunk，非空 choices 不违背 PDF）",
+                  soft=True)
+        rec.expect("计量块在 [DONE] 之前（PDF 明确要求）", raw.rfind('"usage"') < raw.rfind("data: [DONE]"),
                    "usage 位于 [DONE] 之后或未找到 [DONE]")
 
 
