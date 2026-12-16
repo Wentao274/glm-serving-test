@@ -29,8 +29,10 @@ def _phase(client, name: str, req: dict, result, ts: str) -> dict:
     return {
         "name": name, "ts": ts, "latency_s": round(result.latency_s, 3),
         "usage": result.usage,
-        "request": redact_request(req),
+        # 请求体保留完整原文（HTML 由 _MAX_HTML_FIELD 截断展示，证据完整保存）
+        "request": req,
         "response": result.response_json if result.response_json is not None else result.raw_text[:2000],
+        # curl 复现命令用截断版（便于复制执行，避免超长）
         "curl": build_curl("POST", client.chat_completions_url, client.masked_headers(), redact_request(req)),
     }
 
@@ -66,7 +68,7 @@ def test_15_cold_warm_hit_and_prefix_variation(client, rec, settings):
     probe_req = build_request(client.model, prefix + build_tail(len(tail)))
     probe_ts = time.strftime("%Y-%m-%d %H:%M:%S")
     probe = client.chat(probe_req)
-    rec.attach_result(redact_request(probe_req), probe, client.chat_completions_url, client.masked_headers())
+    rec.attach_result(probe_req, probe, client.chat_completions_url, client.masked_headers())
     phases.append(_phase(client, "② 预热后同前缀不同尾部（30s 后）", probe_req, probe, probe_ts))
     rec.expect("Probe HTTP 2xx", probe.ok, f"status={probe.status_code} err={probe.error}")
     cached = get_cached_tokens(probe.usage)
@@ -134,7 +136,7 @@ def test_15_ttl_60s_still_hit(client, rec, settings):
     probe_req = build_request(client.model, prefix + build_tail(len(tail)))
     probe_ts = time.strftime("%Y-%m-%d %H:%M:%S")
     probe = client.chat(probe_req)
-    rec.attach_result(redact_request(probe_req), probe, client.chat_completions_url, client.masked_headers())
+    rec.attach_result(probe_req, probe, client.chat_completions_url, client.masked_headers())
     phases.append(_phase(client, f"② 等待 60s 后同前缀 Probe（实际 {actual:.1f}s）", probe_req, probe, probe_ts))
     rec.extra["timeline"] = f"预热 {warm_ts} → Probe {probe_ts}（实际间隔 {actual:.1f}s，要求 ≥60s）"
     rec.expect("Probe HTTP 2xx", probe.ok, f"status={probe.status_code} err={probe.error}")

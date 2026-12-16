@@ -139,14 +139,14 @@ def test_09_oversized_request(client, rec, settings):
     """
     if not settings.include_heavy:
         pytest.skip("需 --include-heavy 运行（#9 oversized ~110 万 tokens 高消耗门控）")
-    from cache_ttl.core.prompts import build_warm_prompt, new_nonce, redact_request
+    from cache_ttl.core.prompts import build_warm_prompt, new_nonce
 
     target = 1100000  # > 1M(1048576)
     rec.extra["context_note"] = "GLM-5.3 支持 1M(1048576) 上下文；oversized 构造 ~110 万 tokens（>1048576）"
     big = build_warm_prompt(target, new_nonce())
     req = chat_req(client.model, content=big, max_tokens=1)
     result = client.chat(req, timeout=600)
-    rec.attach_result(redact_request(req), result, client.chat_completions_url, client.masked_headers())
+    rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     pt = (result.usage or {}).get("prompt_tokens", 0)
     rec.extra["probes"] = [{"target_tokens": target, "input_chars": len(big),
                             "status": result.status_code, "prompt_tokens": pt}]

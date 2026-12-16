@@ -21,10 +21,13 @@ from engineering.core.report import render_html
 
 from glm53selfcheck1.core.module_titles import MODULE_TITLES
 from glm53selfcheck1.core.protocols import MessagesClient, ResponsesClient, endpoints
+from glm53selfcheck1.core.evidence import install_evidence_hook, write_evidence
 
 # 会话级单例（在 pytest_configure 中初始化）
 SETTINGS: Settings | None = None
 COLLECTOR: Collector | None = None
+# 原始证据收集（rec fixture 挂钩 attach_result/attach_raw 时追加，sessionfinish 统一落盘）
+EVIDENCE: list[dict] = []
 
 
 # --------------------------------------------------------------------- options
@@ -130,6 +133,7 @@ def rec(request, collector) -> CaseRecord:
         description=doc[0] if doc else "",
         started_at=time.strftime("%Y-%m-%d %H:%M:%S"),
     )
+    install_evidence_hook(record, EVIDENCE)
     node._case_record = record
     yield record
     collector.add(record)
@@ -207,6 +211,8 @@ def pytest_sessionfinish(session, exitstatus):
     payload["meta"] = meta
     data_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     html_path.write_text(render_html(collector, meta, module_titles=MODULE_TITLES), encoding="utf-8")
+    # 原始证据输出：完整请求体、原始 SSE、执行日志（供客户复核与审计）
+    write_evidence(out_dir, EVIDENCE, collector.records)
 
     summary = collector.summary()
     print("\n" + "=" * 70)
