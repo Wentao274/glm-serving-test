@@ -23,6 +23,31 @@ def _counting_req(model: str, target: int) -> dict:
     }
 
 
+def _long_form_req(model: str) -> dict:
+    """1 小时长流专用请求：让模型愿意持续生成到 cap，而非主动提前 stop。
+
+    不用"数到 99999999"类不可能完成的计数目标（实测模型 ~10s/1342 tokens 即
+    finish=stop 主动结束）。改为超长篇技术写作：任务可持续、内容可验证地长，
+    配合 reasoning_effort=max 拉长思考，max_tokens 顶到 cap=131072。
+    """
+    return {
+        "model": model,
+        "messages": [{"role": "user", "content":
+                      "请完成一项超长篇技术写作任务：撰写《分布式系统完整技术手册》。"
+                      "要求：1) 至少 200 个章节，覆盖共识算法、复制、分区、事务、一致性模型、缓存、"
+                      "消息队列、流处理、容灾与监控等主题；2) 每章包含概念定义、工作原理、伪代码或"
+                      "配置示例、生产环境案例、常见误区与排查清单；3) 内容详实连贯，不得使用"
+                      "“省略/略/同上”等敷衍表述；4) 持续输出直到达到系统允许的输出长度上限，"
+                      "不要提前收尾或总结。"}],
+        "thinking": {"type": "enabled"},
+        "reasoning_effort": "max",
+        "temperature": 0.6,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "max_tokens": _CAP_TOKENS,
+    }
+
+
 def test_10_long_stream_alive(client, rec):
     """数分钟级流式生成：连接不中断、无中途超时（日常校验）"""
     req = _counting_req(client.model, 2000)
@@ -43,7 +68,6 @@ _ONE_HOUR_S = 3600          # 上限：允许 ≤1h，超过才截
 _TOL_S = 3                  # 容忍窗口（±3s）：3597~3603 截止均判为"截于 1h"
 _LOWER_S = _ONE_HOUR_S - _TOL_S
 _UPPER_S = _ONE_HOUR_S + _TOL_S
-_TARGET = 99_999_999        # 超大计数目标（由 cap 决定流时长）
 _CAP_TOKENS = 131072        # 供应商 max_tokens 上限（build8 实测 [1, 131072]）
 
 
@@ -60,8 +84,7 @@ def test_10_one_hour_stream(client, rec, settings):
     """
     if not settings.include_heavy:
         pytest.skip("需 --include-heavy 运行")
-    req = _counting_req(client.model, _TARGET)
-    req["max_tokens"] = _CAP_TOKENS
+    req = _long_form_req(client.model)
     started = time.monotonic()
     # 客户端超时须大于 3900 以便观测网关是否在 1h 处截断
     result = client.chat(req, timeout=_UPPER_S + 600)
@@ -77,12 +100,20 @@ def test_10_one_hour_stream(client, rec, settings):
     err_text = str(err).lower() if err else ""
     is_timeout_cut = bool(err) and any(k in err_text for k in ("timeout", "timed out", "protocol", "read"))
 
-    # 分支 1：<3597 因 cap 自然结束（注明未触达）
+    # 分支 1：<3597 结束（区分 cap 截断与主动提前 stop）
     if not err and result.finish_reason in ("length", "stop") and duration < _LOWER_S:
+        if result.finish_reason == "length" or completion >= 0.8 * _CAP_TOKENS:
+            pytest.skip(
+                f"未触达 1h 边界：流于 {duration:.0f}s 因 completion 上限自然结束"
+                f"(finish={result.finish_reason}, completion_tokens={completion})。"
+                f"网关读超时上限 ≥ {duration:.0f}s；受 cap 限制无法直接观测 1h 边界"
+            )
+        # 主动提前 stop：生成量远低于 cap，属模型不配合/请求未促成长流，非 cap 限制
         pytest.skip(
-            f"未触达 1h 边界：流于 {duration:.0f}s 因 completion 上限自然结束"
-            f"(finish={result.finish_reason}, completion_tokens={completion})。"
-            f"网关读超时上限 ≥ {duration:.0f}s；受 cap 限制无法直接观测 1h 边界"
+            f"模型主动提前结束（finish={result.finish_reason}，duration={duration:.1f}s，"
+            f"completion_tokens={completion} 远低于 cap={_CAP_TOKENS}）：长流样本不足，"
+            f"无法观测 1h 边界，网关读超时上限 ≥ {duration:.0f}s。"
+            f"请检查长文写作请求是否被模型持续执行（可能被敷衍/拒绝/提前收尾）"
         )
 
     # 分支 2：<3597 被非自然断流 → 失败

@@ -151,11 +151,42 @@ def test_05_stream_error_not_masked_by_200(client, rec):
                f"status={result.status_code} raw[:200]={raw[:200]!r}")
 
 
-def test_05_responses_stream_events(client, rec):
-    """Responses 流式：创建事件/正文/思考/工具增量与 completed/incomplete/failed 终态（未交付，SKIPPED）"""
-    skip_protocol("Responses")
+def test_05_responses_stream_events(responses_client, rec):
+    """Responses 流式状态机：创建/正文增量/completed 终态，计量位于 completed 事件的 response.usage，无 failed"""
+    req = {"model": responses_client.model, "input": "用两句话介绍上海。",
+           "max_output_tokens": 1024, "stream": True}
+    result = responses_client.chat(req)
+    rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    raw = result.raw_text or ""
+    rec.expect("含创建事件 response.created", "response.created" in raw, raw[:200])
+    rec.expect("含正文增量 response.output_text.delta", "response.output_text.delta" in raw, raw[:300])
+    rec.expect("终态为 response.completed（非 failed/incomplete 伪装成功）",
+               "response.completed" in raw and "response.failed" not in raw, raw[-300:])
+    body = result.response_json or {}
+    rec.expect("completed 事件的 response 含原生 usage（计量在终态事件，不逐块相加）",
+               bool(body.get("usage")), f"usage={body.get('usage')}")
+    usage = body.get("usage") or {}
+    rec.expect("usage.total_tokens = input+output（终态计量不重复累计）",
+               usage.get("total_tokens") == usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
+               f"usage={usage}")
 
 
-def test_05_messages_stream_events(client, rec):
-    """Messages 流式：message_start/内容块 start/delta/stop/message_delta/message_stop（未交付，SKIPPED）"""
-    skip_protocol("Messages")
+def test_05_messages_stream_events(messages_client, rec):
+    """Messages 流式状态机：完整事件序列，计量位于 message_delta，无 error 事件"""
+    req = {"model": messages_client.model, "max_tokens": 1024, "stream": True,
+           "messages": [{"role": "user", "content": "用两句话介绍上海。"}]}
+    result = messages_client.chat(req)
+    rec.attach_result(req, result, messages_client.url, messages_client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    raw = result.raw_text or ""
+    for ev in ("message_start", "content_block_start", "content_block_delta",
+               "content_block_stop", "message_delta", "message_stop"):
+        rec.expect(f"含事件 {ev}", ev in raw, f"缺少 {ev}")
+    rec.expect("事件顺序正确（message_start < message_delta < message_stop）",
+               raw.find("message_start") < raw.find("message_delta") < raw.find("message_stop"),
+               "事件顺序异常")
+    rec.expect("流内无 error 事件（初始 200 不掩盖流内错误）", '"type":"error"' not in raw and '"error":{' not in raw,
+               raw[:300])
+    rec.expect("message_delta 含 output_tokens 计量（按协议计量所在事件）",
+               '"message_delta"' in raw and '"output_tokens"' in raw, raw[-400:])

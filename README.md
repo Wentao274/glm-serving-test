@@ -15,8 +15,8 @@ GLM-5.3 供应商自测基线 — **功能兼容性验收 + 缓存基线验收 +
 ├── cache_ttl/              # 缓存基线验收（三、缓存基线：命中率 + TTL，不比对官方）
 │   ├── core/               #   prompts（70k prompt 构造/命中率计算）+ 两段式报告渲染
 │   └── tests/              #   CACHE-00 冒烟 / CACHE-01 命中率 / CACHE-02 TTL 60s / CACHE-03 TTL 600s(heavy)
-├── glm53selfcheck1/        # 自测二功能兼容性验收（1201 五、16 检查项，Chat 全量 + 未交付协议 SKIPPED）
-│   ├── core/               #   helpers（请求/工具/usage/错误校验）+ 模块标题
+├── glm53selfcheck1/        # 自测二功能兼容性验收（1201 五、16 检查项，Chat/Responses/Messages 三协议全量）
+│   ├── core/               #   helpers + protocols（三协议端点自动推导与 Responses/Messages 客户端）+ 模块标题
 │   └── tests/              #   test_00 冒烟 + test_01~test_16（编号 = 检查项序号）
 └── reports/                # 测试报告输出（gitignore）
 ```
@@ -122,9 +122,9 @@ python run_tests.py cache_ttl \
 
 | 模块 | 检查项 | 覆盖要点 |
 |---|---|---|
-| test_01 | #1 三协议与响应格式 | Chat 流式/非流式结构、角色、模型回显、结束状态、错误包装；Responses/Messages 未交付 SKIPPED |
-| test_02 | #2 usage 与缓存计量 | 三字段整数、total=prompt+completion、cached_tokens 子集、思考计量不重复累计、流式最终计量在 [DONE] 前且与非流式一致 |
-| test_03 | #3 常驻思考与推理强度 | 省略/enabled/disabled 对照、effort low/high/max、非法值 4xx、采样/工具组合、流式思考增量 |
+| test_01 | #1 三协议与响应格式 | Chat/Responses/Messages 三协议流式与非流式结构、角色、模型回显、结束状态、错误包装 |
+| test_02 | #2 usage 与缓存计量 | 三字段整数、total=prompt+completion、cached_tokens 子集、思考计量不重复累计、流式最终计量在 [DONE] 前且与非流式一致；Responses input/output/total、Messages input/output 与缓存读写分项 |
+| test_03 | #3 常驻思考与推理强度 | 省略/enabled/disabled 对照、effort low/high/max、非法值 4xx、采样/工具组合、流式思考增量；Responses reasoning.effort、Messages thinking/output_config 探针 |
 | test_04 | #4 采样、输出预算与停止 | do_sample 贪心与忽略采样、temperature/top_p 边界与精度、max_tokens[1,131072]、stop≤4、预算耗尽、实际长样本 |
 | test_05 | #5 流式状态机与工具流 | delta/finish/[DONE]、空增量容忍、计量事件位置、tool_stream 组合与分片重组、流内错误不放行 |
 | test_06 | #6 结构化输出 | text/json_object 语义、思考/工具/流式组合、json_schema 探针（必填/类型/枚举/嵌套/额外字段）、非法 Schema、strict 探针 |
@@ -134,12 +134,22 @@ python run_tests.py cache_ttl \
 | test_10 | #10 可观测性与复现证据 | 响应体 id、响应头追溯标识、request_id(6–64)/user_id(6–128) 接受与越界拒绝 |
 | test_11 | #11 超时与长任务 | 数分钟流式不断流（TTFT/时长/chunk 证据）、1 小时链路（--include-heavy） |
 | test_12 | #12 文本模态与交付范围 | 纯文本正例、图片输入范围对照探针（不纳入视觉验收） |
-| test_13 | #13 输入 Token 专项对齐 | 7 组输入矩阵供应商 vs 官方 prompt_tokens 零容差 + 成对增量（需 OFFICIAL_*，未配置 SKIPPED） |
-| test_14 | #14 消息历史与思考回填 | 系统指令/多轮/长历史/Unicode 真实影响、工具结果对照、clear_thinking 默认与 Preserved Thinking |
+| test_13 | #13 输入 Token 专项对齐 | 7 组输入矩阵供应商 vs 官方 prompt_tokens 零容差 + 成对增量（需 OFFICIAL_*，未配置 SKIPPED）；Responses input_tokens、Messages input_tokens+cache_read 两端对齐 |
+| test_14 | #14 消息历史与思考回填 | 系统指令/多轮/长历史/Unicode 真实影响、工具结果对照、clear_thinking 默认与 Preserved Thinking；Responses instructions/input 原生回填与 previous_response_id 续接、Messages 思考块与签名回填 |
 | test_15 | #15 缓存控制与生命周期（heavy，约 38.5 万 tokens） | 冷请求 cached=0、预热命中 ≥80%、前缀变化不命中、不同长度、60s 仍命中（隐式缓存口径，不带缓存控制参数）；两主用例需 `--include-heavy`，未开启 SKIPPED |
 | test_16 | #16 内置工具与扩展能力 | function 工具 128 接受/129 拒绝、web_search/retrieval/mcp 探针、logprobs/n/seed 等未声明字段接受性对照 |
 
-**判定语义**：文档明确声明的 Chat 契约为硬断言（expect）；契约待确认/接受性对照为 soft 观察项；Responses/Messages 未交付协议一律 SKIPPED（须事前确认不适用，不以 Chat 结果替代）；#13 缺官方对照端 SKIPPED；heavy 未开启 SKIPPED（#9 oversized 约 21 万 tokens、#11 一小时流式、#15 缓存生命周期约 38.5 万 tokens 高消耗）。报告含每 case 描述、脱敏请求、HTTP、返回内容、原生 usage、完整错误、流式终态与多步证据（#10 交付要求）。
+**判定语义**：文档明确声明的 Chat 契约为硬断言（expect）；契约待确认/接受性对照为 soft 观察项；Chat / Responses / Messages 三协议全部按原生契约执行（不再 SKIPPED）；#13 缺官方对照端 SKIPPED；heavy 未开启 SKIPPED（#9 oversized 约 21 万 tokens、#11 一小时流式、#15 缓存生命周期约 38.5 万 tokens 高消耗）。报告含每 case 描述、脱敏请求、HTTP、返回内容、原生 usage、完整错误、流式终态与多步证据（#10 交付要求）。
+
+**三协议端点自动拼接**（传入 base_url / OFFICIAL_BASE_URL 即可，无需逐协议配置）：
+
+| base_url 形态 | Chat | Responses | Messages |
+|---|---|---|---|
+| 供应商 `https://codingplan-staging.alayanew.com:26443`（或带 `/v1`） | `{base}/v1/chat/completions` | `{base}/v1/responses` | `{origin}/anthropic/v1/messages` |
+| 智谱统一根 `https://open.bigmodel.cn/api`（Jenkins 默认） | `{base}/paas/v4/chat/completions` | `{base}/v1/responses` | `{base}/anthropic/v1/messages` |
+| 智谱 Chat 完整 base `https://open.bigmodel.cn/api/paas/v4`（向后兼容） | 同左保留 | 回退统一根后 `/v1/responses` | 回退统一根后 `/anthropic/v1/messages` |
+
+`OFFICIAL_BASE_URL` 默认 `https://open.bigmodel.cn/api`；`BASE_URL` 默认 `https://codingplan-staging.alayanew.com:26443`。
 
 ```bash
 python run_tests.py glm53selfcheck1 \

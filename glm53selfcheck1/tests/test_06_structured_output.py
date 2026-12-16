@@ -176,11 +176,46 @@ def test_06_function_strict_probe(client, rec):
         rec.expect("strict 探针下 tool_calls 结构合法", ok, msg)
 
 
-def test_06_messages_not_apply_chat_format(client, rec):
-    """Messages 不直接套用 Chat 的 response_format（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_06_messages_not_apply_chat_format(messages_client, rec):
+    """Messages 不直接套用 Chat 的 response_format：携带该字段仅作接受性对照，输出仍按原生 content[] 结构"""
+    req = {"model": messages_client.model, "max_tokens": 512,
+           "response_format": {"type": "json_object"},
+           "messages": [{"role": "user", "content": "用一句话介绍你自己。"}]}
+    result = messages_client.chat(req)
+    rec.attach_result(req, result, messages_client.url, messages_client.masked_headers())
+    rec.expect("响应为合法终态（2xx 或 4xx，按 Messages 协议契约处理未知字段）",
+               result.ok or is_4xx(result.status_code), f"status={result.status_code}")
+    if result.ok:
+        body = result.response_json or {}
+        content = body.get("content") or []
+        rec.expect("输出仍为 Messages 原生 content[] 结构（含 type=text 块，不套用 Chat JSON mode）",
+                   isinstance(content, list)
+                   and any(b.get("type") == "text" for b in content),
+                   f"content[:2]={content[:2]}")
+        rec.extra["note"] = "Messages 无 response_format 契约；携带该字段不代表启用 JSON mode"
+    else:
+        rec.check("response_format 字段被接受", False,
+                  f"status={result.status_code}（拒绝未知字段按 Messages 协议契约处理）", soft=True)
 
 
-def test_06_responses_text_format(client, rec):
-    """Responses text.format 按该接口公开契约区分支持验证与接受性探针（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_06_responses_text_format(responses_client, rec):
+    """Responses text.format=json_object：支持时 output_text 可解析；不支持按接受性探针记录"""
+    req = {"model": responses_client.model,
+           "input": '请用 JSON 回答，对象包含 name（字符串，值为 "glm"）和 age（整数，值为 3）两个字段，不要输出其他内容。',
+           "max_output_tokens": 2048,
+           "text": {"format": {"type": "json_object"}}}
+    result = responses_client.chat(req)
+    rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
+    if is_4xx(result.status_code):
+        rec.check("Responses text.format=json_object 被支持", False,
+                  f"status={result.status_code}（按该接口公开契约区分支持验证与接受性探针）[待确认：对应协议公开契约待补]",
+                  soft=True)
+        return
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    obj, err = parse_json_content(result.content)
+    rec.expect("text.format=json_object 输出为可解析 JSON 对象", isinstance(obj, dict),
+               f"err={err} content[:200]={result.content[:200]!r}")
+    if isinstance(obj, dict):
+        rec.expect("name 字段为字符串", isinstance(obj.get("name"), str), f"obj={obj}")
+        rec.expect("age 字段为整数", isinstance(obj.get("age"), int) and not isinstance(obj.get("age"), bool),
+                   f"obj={obj}")

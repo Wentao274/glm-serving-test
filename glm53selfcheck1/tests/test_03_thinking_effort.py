@@ -16,10 +16,19 @@ from glm53selfcheck1.core.helpers import (
 _REASONING_Q = "鸡兔同笼，共有 35 个头，94 只脚。请计算鸡和兔各有多少只。"
 
 
-def _expect_thinking_and_answer(rec, result, label: str) -> None:
+def _expect_thinking_and_answer(rec, result, label: str, require_reasoning: bool = True) -> None:
     rec.expect(f"{label} HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
-    rec.expect(f"{label} 可见思考内容 reasoning_content 非空", bool(result.reasoning_content.strip()),
-               f"reasoning_len={len(result.reasoning_content)}")
+    if require_reasoning:
+        rec.expect(f"{label} 可见思考内容 reasoning_content 非空", bool(result.reasoning_content.strip()),
+                   f"reasoning_len={len(result.reasoning_content)}")
+    else:
+        # PDF 未规定 low/high/max 档位必须输出非空 reasoning_content（仅"low 不代表关闭"），
+        # 思考可见性按 GLM 官方行为对照（soft），官方同档位也可能不输出可见思考
+        rec.check(f"{label} 可见思考内容（按原厂档位行为对照，不强制非空）",
+                  bool(result.reasoning_content.strip()),
+                  f"reasoning_len={len(result.reasoning_content)}"
+                  "（PDF 未强制 low/high/max 输出可见思考；官方同档位 reasoning_len 也可能为 0）",
+                  soft=True)
     rec.expect(f"{label} 有效最终回答 content 非空（只有思考不算完成）", bool(result.content.strip()),
                f"content[:80]={result.content[:80]!r}")
 
@@ -75,7 +84,7 @@ def test_03_effort_valid_levels(client, rec, effort):
     req = chat_req(client.model, content=_REASONING_Q, max_tokens=4096, reasoning_effort=effort)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
-    _expect_thinking_and_answer(rec, result, f"effort={effort}")
+    _expect_thinking_and_answer(rec, result, f"effort={effort}", require_reasoning=False)
 
 
 @pytest.mark.parametrize("bad", ["medium", "ultra", "minimal", "off"])
@@ -94,7 +103,7 @@ def test_03_effort_with_sampling(client, rec):
                    reasoning_effort="high", temperature=0.2, top_p=0.5)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
-    _expect_thinking_and_answer(rec, result, "effort+采样")
+    _expect_thinking_and_answer(rec, result, "effort+采样", require_reasoning=False)
 
 
 def test_03_effort_with_tools(client, rec):
@@ -123,11 +132,55 @@ def test_03_thinking_stream_increments(client, rec):
     rec.extra["n_chunks"] = result.n_chunks
 
 
-def test_03_responses_reasoning_effort(client, rec):
-    """Responses reasoning.effort 接受性探针（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_03_responses_reasoning_effort(responses_client, rec):
+    """Responses reasoning.effort 接受性探针：不移植 Chat 值域；接受时核对思考与有效最终回答"""
+    req = {"model": responses_client.model, "input": _REASONING_Q,
+           "max_output_tokens": 4096, "reasoning": {"effort": "high"}}
+    result = responses_client.chat(req)
+    rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
+    if is_4xx(result.status_code):
+        rec.check("Responses reasoning.effort 被接受", False,
+                  f"status={result.status_code}（按该接口契约确认值域，不套用 Chat 枚举）[待确认：对应协议公开契约待补]",
+                  soft=True)
+        return
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    rec.expect("有效最终回答 content 非空（只有思考不算完成）", bool(result.content.strip()),
+               f"content[:80]={result.content[:80]!r}")
+    rec.check("可见思考内容（reasoning 摘要非空）", bool(result.reasoning_content.strip()),
+              f"reasoning_len={len(result.reasoning_content)}（接受参数不证明强度生效，仅作接受性记录）",
+              soft=True)
 
 
-def test_03_messages_effort_and_thinking(client, rec):
-    """Messages output_config.effort / thinking.type/budget_tokens 接受性探针（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_03_messages_effort_and_thinking(messages_client, rec):
+    """Messages thinking.type/budget_tokens 与 output_config.effort 接受性探针：核对思考块与有效回答"""
+    # 探针 1：thinking enabled + budget_tokens（Anthropic 原生思考契约）
+    req1 = {"model": messages_client.model, "max_tokens": 4096,
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "messages": [{"role": "user", "content": _REASONING_Q}]}
+    r1 = messages_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "probe": "thinking.enabled+budget_tokens", "request": req1,
+        "status": r1.status_code, "response": r1.response_json if r1.response_json is not None else r1.raw_text[:1500]})
+    rec.attach_result(req1, r1, messages_client.url, messages_client.masked_headers())
+    rec.expect("thinking 探针响应为合法终态（2xx 或 4xx）", r1.ok or is_4xx(r1.status_code),
+               f"status={r1.status_code}")
+    if r1.ok:
+        rec.expect("有效最终回答 content 非空", bool(r1.content.strip()))
+        rec.check("思考块（content[].type=thinking）返回", bool(r1.reasoning_content.strip()),
+                  f"reasoning_len={len(r1.reasoning_content)}（接受性探针，budget 生效需另证）", soft=True)
+    else:
+        rec.check("thinking.enabled+budget_tokens 被接受", False,
+                  f"status={r1.status_code}[待确认：对应协议公开契约待补]", soft=True)
+
+    # 探针 2：output_config.effort（不套用 Chat reasoning_effort 值域）
+    req2 = {"model": messages_client.model, "max_tokens": 1024,
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "Say OK and nothing else."}]}
+    r2 = messages_client.chat(req2)
+    rec.extra["steps"].append({
+        "probe": "output_config.effort", "request": req2,
+        "status": r2.status_code, "response": r2.response_json if r2.response_json is not None else r2.raw_text[:1500]})
+    rec.expect("output_config.effort 探针响应为合法终态（2xx 或 4xx）", r2.ok or is_4xx(r2.status_code),
+               f"status={r2.status_code}")
+    rec.check("output_config.effort 被接受", r2.ok,
+              f"status={r2.status_code}（接受/拒绝按 Messages 协议契约，不移植 Chat 值域）", soft=True)

@@ -122,6 +122,9 @@ class VendorClient:
             if base.endswith(suffix):
                 base = base[: -len(suffix)]
                 break
+        # 智谱统一根 https://open.bigmodel.cn/api → Chat 走 /paas/v4（与 glm53selfcheck1 protocols 同规则）
+        if base.endswith("/api"):
+            base = base + "/paas/v4"
         self.base_url = base
         self.api_key = api_key
         self.model = model

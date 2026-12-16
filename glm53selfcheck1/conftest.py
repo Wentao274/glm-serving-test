@@ -20,6 +20,7 @@ from engineering.core.recorder import CaseRecord, Collector
 from engineering.core.report import render_html
 
 from glm53selfcheck1.core.module_titles import MODULE_TITLES
+from glm53selfcheck1.core.protocols import MessagesClient, ResponsesClient, endpoints
 
 # 会话级单例（在 pytest_configure 中初始化）
 SETTINGS: Settings | None = None
@@ -71,6 +72,39 @@ def official_client(settings) -> VendorClient | None:
         return None
     return VendorClient(settings.official_base_url, settings.official_api_key,
                         settings.official_model, settings.timeout)
+
+
+# ---------------------------------------------------- Responses / Messages 协议
+@pytest.fixture(scope="session")
+def responses_client(settings) -> ResponsesClient:
+    """供应商 OpenAI Responses 协议客户端（端点由 base_url 自动拼接）。"""
+    eps = endpoints(settings.base_url)
+    return ResponsesClient(eps["responses"], settings.api_key, settings.model, settings.timeout)
+
+
+@pytest.fixture(scope="session")
+def messages_client(settings) -> MessagesClient:
+    """供应商 Anthropic Messages 协议客户端（端点由 base_url 自动拼接）。"""
+    eps = endpoints(settings.base_url)
+    return MessagesClient(eps["messages"], settings.api_key, settings.model, settings.timeout)
+
+
+@pytest.fixture(scope="session")
+def official_responses_client(settings) -> ResponsesClient | None:
+    if not settings.has_official:
+        return None
+    eps = endpoints(settings.official_base_url)
+    return ResponsesClient(eps["responses"], settings.official_api_key,
+                           settings.official_model, settings.timeout)
+
+
+@pytest.fixture(scope="session")
+def official_messages_client(settings) -> MessagesClient | None:
+    if not settings.has_official:
+        return None
+    eps = endpoints(settings.official_base_url)
+    return MessagesClient(eps["messages"], settings.official_api_key,
+                          settings.official_model, settings.timeout)
 
 
 @pytest.fixture(scope="session")
@@ -153,11 +187,15 @@ def pytest_sessionfinish(session, exitstatus):
     lane_prefix = "official_" if os.environ.get("KST_LANE") == "official" else ""
     html_path = out_dir / f"{safe_model}_{lane_prefix}selfcheck1_report_{file_stamp}.html"
 
+    _eps = endpoints(settings.base_url) if settings else {}
     meta = {
         "套件": "glm53selfcheck1（1201 五、功能兼容性要求 16 检查项）",
         "模型": settings.model if settings else "?",
         "Endpoint": settings.base_url if settings else "?",
-        "协议范围": "Chat Completions（Responses/Messages 未交付，按文档事前确认不适用，相关用例 SKIPPED）",
+        "协议范围": "Chat / Responses / Messages 三协议（端点由 base_url 自动拼接）",
+        "Chat 端点": _eps.get("chat", "?"),
+        "Responses 端点": _eps.get("responses", "?"),
+        "Messages 端点": _eps.get("messages", "?"),
         "部署版本": os.environ.get("KST_DEPLOY_VERSION", "未提供（以 /models 与响应回显为准）"),
         "官方对照端": (settings.official_base_url if settings and settings.has_official else "未配置（#13 SKIPPED）"),
         "开始时间": collector.started_at,

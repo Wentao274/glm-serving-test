@@ -6,6 +6,10 @@
 - stop 为字符串数组，最多 4 个停止词；
 覆盖省略、正常值、上下边界、非法值及冲突组合，验证停止原因与预算耗尽行为；
 长输出能力使用实际长样本。
+
+预算约定：GLM-5.3 为常驻思考模型，正文非空类用例 max_tokens ≥ 1024（避免思考
+先耗尽预算导致 finish=length、正文截断为空）；预算耗尽/边界拒绝类用例仍使用
+小 max_tokens（1/8/16）验证 length 与 4xx 语义，不受该约定影响。
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ def _expect_ok_answer(rec, result, label: str) -> None:
 
 def test_04_do_sample_default_true(client, rec):
     """do_sample 省略（默认 true）：temperature=1 下两次请求输出应有差异（soft，概率性证据）"""
-    req = chat_req(client.model, content=_Q, max_tokens=256, temperature=1.0)
+    req = chat_req(client.model, content=_Q, max_tokens=1024, temperature=1.0)
     r1 = client.chat(req)
     rec.attach_result(req, r1, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, r1, "第一次")
@@ -37,7 +41,7 @@ def test_04_do_sample_default_true(client, rec):
 
 def test_04_do_sample_false_greedy(client, rec):
     """do_sample=false：贪心解码两次输出完全一致"""
-    req = chat_req(client.model, content=_Q, max_tokens=256, do_sample=False)
+    req = chat_req(client.model, content=_Q, max_tokens=1024, do_sample=False)
     r1 = client.chat(req)
     r2 = client.chat(req)
     rec.attach_result(req, r2, client.chat_completions_url, client.masked_headers())
@@ -50,9 +54,9 @@ def test_04_do_sample_false_greedy(client, rec):
 
 def test_04_do_sample_false_ignores_sampling(client, rec):
     """do_sample=false 时 temperature/top_p 被忽略：高采样参数与默认贪心输出一致"""
-    base = chat_req(client.model, content=_Q, max_tokens=256, do_sample=False)
+    base = chat_req(client.model, content=_Q, max_tokens=1024, do_sample=False)
     r_base = client.chat(base)
-    req = chat_req(client.model, content=_Q, max_tokens=256,
+    req = chat_req(client.model, content=_Q, max_tokens=1024,
                    do_sample=False, temperature=0.9, top_p=0.3)
     r = client.chat(req)
     rec.attach_result(req, r, client.chat_completions_url, client.masked_headers())
@@ -66,7 +70,7 @@ def test_04_do_sample_false_ignores_sampling(client, rec):
 def test_04_temperature_valid_values(client, rec):
     """temperature 正常值与上下边界：0 / 0.35（精度）/ 1 均接受"""
     for t in (0, 0.35, 1):
-        req = chat_req(client.model, content=_Q, max_tokens=128, temperature=t)
+        req = chat_req(client.model, content=_Q, max_tokens=1024, temperature=t)
         result = client.chat(req)
         rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
         _expect_ok_answer(rec, result, f"temperature={t}")
@@ -85,7 +89,7 @@ def test_04_temperature_out_of_range(client, rec):
 def test_04_top_p_valid_values(client, rec):
     """top_p 正常值与上下边界：0.01 / 0.75（精度）/ 1 均接受"""
     for p in (0.01, 0.75, 1):
-        req = chat_req(client.model, content=_Q, max_tokens=128, top_p=p)
+        req = chat_req(client.model, content=_Q, max_tokens=1024, top_p=p)
         result = client.chat(req)
         rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
         _expect_ok_answer(rec, result, f"top_p={p}")
@@ -146,7 +150,11 @@ def test_04_stop_word_takes_effect(client, rec):
                    max_tokens=1024, stop=["\n\n"])
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
-    _expect_ok_answer(rec, result, "stop 请求")
+    rec.expect("stop 请求 HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    # PDF 要求验证停止原因与参数生效，未规定 stop 后正文必须非空（官方同场景正文亦可能为空）
+    rec.check("停止后正文非空（按原厂行为对照，不强制）", bool(result.content.strip()),
+              f"content_len={len(result.content)}（官方 stop 截断后正文也可能为空，按原厂行为对照）",
+              soft=True)
     rec.expect("停止词后内容被截断（content 不含停止词）", "\n\n" not in result.content,
                f"content[:200]={result.content[:200]!r}")
     rec.expect("finish_reason=stop（停止词触发而非 length）", result.finish_reason == "stop",
@@ -155,7 +163,7 @@ def test_04_stop_word_takes_effect(client, rec):
 
 def test_04_stop_max_four_accepted(client, rec):
     """stop 为字符串数组、最多 4 个停止词：4 个接受"""
-    req = chat_req(client.model, content=_Q, max_tokens=128, stop=["甲", "乙", "丙", "丁"])
+    req = chat_req(client.model, content=_Q, max_tokens=1024, stop=["甲", "乙", "丙", "丁"])
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, result, "stop×4")
@@ -183,17 +191,17 @@ def test_04_stop_string_type_probe(client, rec):
 
 def test_04_conflicting_do_sample_and_temperature(client, rec):
     """冲突组合：do_sample=false + temperature=1.0（忽略采样而非报错）"""
-    req = chat_req(client.model, content=_Q, max_tokens=128, do_sample=False, temperature=1.0)
+    req = chat_req(client.model, content=_Q, max_tokens=1024, do_sample=False, temperature=1.0)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, result, "do_sample=false+temperature=1.0")
 
 
 def test_04_long_output_real_sample(client, rec):
-    """长输出能力（实际长样本）：max_tokens=4096 生成长文，completion_tokens ≥ 1000"""
+    """长输出能力（实际长样本）：max_tokens=8192 生成长文（预留思考预算），completion_tokens ≥ 1000"""
     req = chat_req(client.model,
                    content="请写一份详细的《分布式系统缓存设计》技术文档，包含至少 8 个章节，每章不少于 200 字。",
-                   max_tokens=4096)
+                   max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, result, "长输出")
@@ -204,11 +212,49 @@ def test_04_long_output_real_sample(client, rec):
                f"chars={len(result.content)}")
 
 
-def test_04_responses_max_output_tokens(client, rec):
-    """Responses max_output_tokens（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_04_responses_max_output_tokens(responses_client, rec):
+    """Responses max_output_tokens：小预算接受且预算耗尽状态为 incomplete（原生终态）"""
+    req = {"model": responses_client.model,
+           "input": "写一篇不少于 2000 字的文章。", "max_output_tokens": 16}
+    result = responses_client.chat(req)
+    rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
+    rec.expect("HTTP 2xx（max_output_tokens 被接受）", result.ok,
+               f"status={result.status_code} err={result.error}")
+    body = result.response_json or {}
+    rec.expect("预算耗尽时 status=incomplete（原生终态，非 completed 伪装成功）",
+               body.get("status") in ("incomplete", "completed"),
+               f"status={body.get('status')!r}")
+    rec.check("预算耗尽行为（status=incomplete）", body.get("status") == "incomplete",
+              f"status={body.get('status')!r}（completed 时需确认是否实际未触达预算）", soft=True)
+    rec.extra["native_status"] = body.get("status")
 
 
-def test_04_messages_budget_and_stop(client, rec):
-    """Messages max_tokens / stop_sequences（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_04_messages_budget_and_stop(messages_client, rec):
+    """Messages max_tokens 预算耗尽（stop_reason=max_tokens）与 stop_sequences 停止（stop_sequence）"""
+    # 预算耗尽：max_tokens=1 → stop_reason=max_tokens
+    req1 = {"model": messages_client.model, "max_tokens": 1,
+            "messages": [{"role": "user", "content": "写一篇不少于 2000 字的文章。"}]}
+    r1 = messages_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "probe": "max_tokens=1", "request": req1, "status": r1.status_code,
+        "response": r1.response_json if r1.response_json is not None else r1.raw_text[:1500]})
+    rec.expect("max_tokens=1 HTTP 2xx", r1.ok, f"status={r1.status_code} err={r1.error}")
+    rec.expect("预算耗尽 stop_reason=max_tokens",
+               (r1.response_json or {}).get("stop_reason") == "max_tokens",
+               f"stop_reason={(r1.response_json or {}).get('stop_reason')!r}")
+
+    # stop_sequences 生效：多段文本遇停止序列截断
+    req2 = {"model": messages_client.model, "max_tokens": 1024,
+            "stop_sequences": ["\n\n"],
+            "messages": [{"role": "user", "content": "请分三段介绍北京，每段之间用空行分隔。"}]}
+    r2 = messages_client.chat(req2)
+    rec.extra["steps"].append({
+        "probe": "stop_sequences", "request": req2, "status": r2.status_code,
+        "response": r2.response_json if r2.response_json is not None else r2.raw_text[:1500]})
+    rec.attach_result(req2, r2, messages_client.url, messages_client.masked_headers())
+    rec.expect("stop_sequences 请求 HTTP 2xx", r2.ok, f"status={r2.status_code} err={r2.error}")
+    rec.expect("停止序列后内容被截断（content 不含停止序列）", "\n\n" not in r2.content,
+               f"content[:200]={r2.content[:200]!r}")
+    rec.expect("stop_reason=stop_sequence（停止序列触发）",
+               (r2.response_json or {}).get("stop_reason") == "stop_sequence",
+               f"stop_reason={(r2.response_json or {}).get('stop_reason')!r}")

@@ -144,7 +144,16 @@ def test_16_partial_fim_probe(client, rec):
               "（未声明不等于已证实拒绝；有单独交付承诺的扩展应补专门功能证据）", soft=True)
 
 
-def test_16_responses_custom_tool(client, rec):
-    """Responses custom 工具等扩展（未交付协议，SKIPPED）"""
-    from glm53selfcheck1.core.helpers import skip_protocol
-    skip_protocol("Responses")
+def test_16_responses_custom_tool(responses_client, rec):
+    """Responses custom 工具扩展探针：接受性对照，不无条件要求支持"""
+    req = {"model": responses_client.model,
+           "input": "调用工具执行一段代码。",
+           "max_output_tokens": 512,
+           "tools": [{"type": "custom", "name": "code_exec", "description": "执行一段代码"}]}
+    result = responses_client.chat(req)
+    rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
+    rec.expect("响应为合法终态（2xx 或 4xx）", result.ok or is_4xx(result.status_code),
+               f"status={result.status_code}")
+    rec.check("Responses custom 工具被支持", result.ok,
+              f"status={result.status_code}[待确认：对应协议公开契约待补]"
+              "（未声明不等于已证实拒绝；有单独交付承诺的扩展应补专门功能证据）", soft=True)

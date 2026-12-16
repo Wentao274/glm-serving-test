@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from glm53selfcheck1.core.helpers import skip_protocol
+from glm53selfcheck1.core.helpers import is_4xx, skip_protocol
 
 from cache_ttl.core.prompts import (
     build_request, build_tail, build_warm_prompt, get_cached_tokens,
@@ -144,6 +144,30 @@ def test_15_ttl_60s_still_hit(client, rec, settings):
     rec.extra["hit_rate_at_60s"] = f"{hit_rate(cached or 0, pt):.2%}"
 
 
-def test_15_responses_prompt_cache_key(client, rec):
-    """Responses prompt_cache_key 等仓库探针按对应接口契约确认含义（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_15_responses_prompt_cache_key(responses_client, rec):
+    """Responses prompt_cache_key 探针：按该接口契约确认含义；同 key 第二次请求记录缓存读取计量"""
+    key = f"gst-cache-probe-{new_nonce()}"
+    req1 = {"model": responses_client.model,
+            "input": "请用三句话介绍杭州。", "max_output_tokens": 512,
+            "prompt_cache_key": key}
+    r1 = responses_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "probe": "first with prompt_cache_key", "request": req1,
+        "status": r1.status_code, "usage": r1.usage})
+    rec.expect("首次携带 prompt_cache_key 响应为合法终态（2xx 或 4xx）",
+               r1.ok or is_4xx(r1.status_code), f"status={r1.status_code}")
+    if is_4xx(r1.status_code):
+        rec.check("prompt_cache_key 被接受", False,
+                  f"status={r1.status_code}（按对应接口契约确认含义）[待确认：对应协议公开契约待补]", soft=True)
+        return
+    # 同 key 第二次请求：记录缓存读取计量（接受参数本身不证明命中）
+    r2 = responses_client.chat(req1)
+    rec.extra["steps"].append({
+        "probe": "second same prompt_cache_key", "request": req1,
+        "status": r2.status_code, "usage": r2.usage})
+    rec.attach_result(req1, r2, responses_client.url, responses_client.masked_headers())
+    rec.expect("第二次同 key 请求 HTTP 2xx", r2.ok, f"status={r2.status_code} err={r2.error}")
+    cached = ((r2.usage or {}).get("input_tokens_details") or {}).get("cached_tokens")
+    rec.extra["second_call_cached_tokens"] = cached
+    rec.check("同 key 第二次请求缓存读取 cached_tokens > 0", bool(cached),
+              f"cached_tokens={cached}（接受参数不证明生命周期达标，命中以实际计量为准）", soft=True)

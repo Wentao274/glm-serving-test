@@ -120,11 +120,66 @@ def test_13_input_token_matrix(client, rec, official_client):
     rec.response = {"matrix": rec.extra["matrix"], "pair_deltas": deltas}
 
 
-def test_13_responses_input_tokens(client, rec):
-    """Responses：usage.input_tokens（不重复加缓存子集）两端对齐（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_13_responses_input_tokens(responses_client, rec, official_responses_client):
+    """Responses 输入 Token 对齐：同一 input 两端 usage.input_tokens 零容差（不重复加缓存子集）"""
+    if official_responses_client is None:
+        pytest.skip("缺少官方对照端（OFFICIAL_*），Responses 输入 Token 强校验无法形成有效比较")
+    req_v = {"model": responses_client.model,
+             "instructions": "你是资深中文导游。",
+             "input": _BASE_USER, "max_output_tokens": 16}
+    req_o = dict(req_v, model=official_responses_client.model)
+    vr = responses_client.chat(req_v)
+    orr = official_responses_client.chat(req_o)
+    rec.extra["steps"] = [
+        {"side": "vendor", "request": req_v, "status": vr.status_code, "usage": vr.usage},
+        {"side": "official", "request": req_o, "status": orr.status_code, "usage": orr.usage},
+    ]
+    rec.attach_result(req_v, vr, responses_client.url, responses_client.masked_headers())
+    rec.expect("供应商 Responses 请求 2xx", vr.ok, f"status={vr.status_code} err={vr.error}")
+    rec.expect("官方 Responses 请求 2xx（比较端有效）", orr.ok, f"status={orr.status_code} err={orr.error}")
+    vp = (vr.usage or {}).get("input_tokens")
+    op = (orr.usage or {}).get("input_tokens")
+    rec.expect("input_tokens 为整数（不重复加缓存子集）",
+               isinstance(vp, int) and isinstance(op, int), f"vendor={vp!r} official={op!r}")
+    rec.expect("Responses 输入 Token 绝对值零容差一致", vp == op,
+               f"vendor={vp} official={op} diff={None if vp is None or op is None else vp - op}")
+    rec.extra["vendor_usage"] = vr.usage
+    rec.extra["official_usage"] = orr.usage
 
 
-def test_13_messages_input_tokens(client, rec):
-    """Messages：usage.input_tokens + cache_read_input_tokens 口径对齐（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_13_messages_input_tokens(messages_client, rec, official_messages_client):
+    """Messages 输入 Token 对齐：input_tokens + cache_read_input_tokens 口径两端零容差"""
+    if official_messages_client is None:
+        pytest.skip("缺少官方对照端（OFFICIAL_*），Messages 输入 Token 强校验无法形成有效比较")
+    req_v = {"model": messages_client.model, "max_tokens": 16,
+             "system": "你是资深中文导游。",
+             "messages": [{"role": "user", "content": _BASE_USER}]}
+    req_o = dict(req_v, model=official_messages_client.model)
+    vr = messages_client.chat(req_v)
+    orr = official_messages_client.chat(req_o)
+    rec.extra["steps"] = [
+        {"side": "vendor", "request": req_v, "status": vr.status_code, "usage": vr.usage},
+        {"side": "official", "request": req_o, "status": orr.status_code, "usage": orr.usage},
+    ]
+    rec.attach_result(req_v, vr, messages_client.url, messages_client.masked_headers())
+    rec.expect("供应商 Messages 请求 2xx", vr.ok, f"status={vr.status_code} err={vr.error}")
+    rec.expect("官方 Messages 请求 2xx（比较端有效）", orr.ok, f"status={orr.status_code} err={orr.error}")
+    vu, ou = vr.usage or {}, orr.usage or {}
+
+    def total_input(u: dict) -> int | None:
+        it = u.get("input_tokens")
+        if not isinstance(it, int):
+            return None
+        # 仓库 Messages 比较口径：input_tokens + cache_read_input_tokens（不把缺失记为 0）
+        return it + (u.get("cache_read_input_tokens") or 0)
+
+    vp, op = total_input(vu), total_input(ou)
+    rec.expect("Messages 总输入口径可计算（input_tokens + cache_read_input_tokens）",
+               vp is not None and op is not None,
+               f"vendor_usage={vu} official_usage={ou}")
+    rec.expect("Messages 输入 Token（含 cache_read）绝对值零容差一致", vp == op,
+               f"vendor={vp} official={op}（input={vu.get('input_tokens')}/{ou.get('input_tokens')}，"
+               f"cache_read={vu.get('cache_read_input_tokens')}/{ou.get('cache_read_input_tokens')}）")
+    rec.extra["vendor_usage"] = vu
+    rec.extra["official_usage"] = ou
+    rec.extra["metering_note"] = "如目标另计缓存写入，须补交原始分项（cache_creation_input_tokens）并对齐完整计量口径"

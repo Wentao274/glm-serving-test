@@ -11,14 +11,14 @@ pipeline {
         choice(name: 'SUITE', choices: ['engineering', 'cache_ttl', 'glm53selfcheck1'], description: '测试套件：engineering=功能兼容性验收（1116 四）/ cache_ttl=缓存基线验收（三）/ glm53selfcheck1=自测二功能兼容性验收（1201 五、16 检查项）')
         string(name: 'TESTER', defaultValue: 'liwt', description: '测试人员名称（必填）')
         string(name: 'MODEL', defaultValue: 'glm-5.3', description: '被测供应商模型名（必填，即 /v1/models 返回的 id 或供应商约定名）')
-        string(name: 'BASE_URL', defaultValue: 'https://vendor.example.com', description: '供应商 API 根地址（必填，可不带 /v1，流水线自动拼接）')
+        string(name: 'BASE_URL', defaultValue: 'https://codingplan-staging.alayanew.com:26443', description: '供应商 API 根地址（默认 https://codingplan-staging.alayanew.com:26443，可覆盖；可不带 /v1，流水线自动拼接）')
         password(name: 'API_KEY', defaultValue: '', description: '供应商 API Key（必填）')
 
         // ---------------- 工程验收参数（SUITE=engineering / glm53selfcheck1 时生效） ----------------
         string(name: 'ENG_FILTER', defaultValue: '', description: 'pytest -k 过滤表达式（空=全量），如 "test_07"、"test_05 or test_06"')
         booleanParam(name: 'VENDOR_INCLUDE_HEAVY', defaultValue: false, description: '供应商侧：运行重负载用例（#10 完整 1 小时流式保活验证）')
         booleanParam(name: 'OFFICIAL_INCLUDE_HEAVY', defaultValue: false, description: '官方侧：运行重负载用例（不开启则官方侧 heavy 用例标记为 SKIPPED 跳过）')
-        string(name: 'OFFICIAL_BASE_URL', defaultValue: '', description: '官方 API 根地址（可选，用于 #4 采样参数对照、COMPARE_OFFICIAL 双跑及 glm53selfcheck1 #13 输入 Token 对齐')
+        string(name: 'OFFICIAL_BASE_URL', defaultValue: 'https://open.bigmodel.cn/api', description: '官方 API 统一根地址（默认智谱 https://open.bigmodel.cn/api，可覆盖；三协议端点自动拼接：Chat→/paas/v4/chat/completions、Responses→/v1/responses、Messages→/anthropic/v1/messages。用于 #4 采样对照、COMPARE_OFFICIAL 双跑及 #13 输入 Token 对齐')
         password(name: 'OFFICIAL_API_KEY', defaultValue: '', description: '官方 API Key（可选）')
         string(name: 'OFFICIAL_MODEL', defaultValue: '', description: '官方模型名（可选）')
         booleanParam(name: 'COMPARE_OFFICIAL', defaultValue: false, description: '开启后全量用例在官方渠道再跑一遍并逐用例对比（默认不比对；需配置 OFFICIAL_*）')
@@ -601,12 +601,16 @@ ENDSSH"""
     }
 }
 
-// BASE_URL 版本感知归一化：已含版本路径（/v1、/v4 等，如智谱 https://open.bigmodel.cn/api/paas/v4）
-// 则保持；否则补 /v1；同时剥掉误填的 /chat/completions 后缀
+// BASE_URL 版本感知归一化：智谱统一根 /api → /api/paas/v4（Chat 契约）；
+// 已含版本路径（/v1、/v4 等，如智谱 https://open.bigmodel.cn/api/paas/v4）则保持；
+// 否则补 /v1；同时剥掉误填的 /chat/completions 后缀
 def normalizeBaseUrl(String url) {
     def u = (url ?: '').replaceAll('/+$', '').replaceAll('/chat/completions$', '')
     if (!u) {
         return u
+    }
+    if (u.endsWith('/api')) {
+        return u + '/paas/v4'
     }
     // 注意：必须用 find() 做后缀匹配；matches() 要求全串匹配，会把 /v4 误判为无版本号
     return (u =~ /\/v\d+$/).find() ? u : (u + '/v1')

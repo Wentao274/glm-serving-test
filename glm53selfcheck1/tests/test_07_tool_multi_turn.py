@@ -238,11 +238,95 @@ def test_07_wrong_tool_call_id(client, rec):
               f"status={r2.status_code}（接受时需与原厂行为一致）", soft=True)
 
 
-def test_07_responses_function_call(client, rec):
-    """Responses output[].type=function_call 与工具结果项回填（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_07_responses_function_call(responses_client, rec):
+    """Responses：output[].type=function_call（name/arguments/call_id），工具结果项回填完成最终回答"""
+    tools = [{
+        "type": "function", "name": "get_weather",
+        "description": "查询指定城市的天气。",
+        "parameters": WEATHER_TOOL["function"]["parameters"],
+    }]
+    req1 = {"model": responses_client.model, "input": _WEATHER_Q,
+            "max_output_tokens": 2048, "tools": tools}
+    r1 = responses_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "step": 1, "request": req1, "status": r1.status_code,
+        "response": r1.response_json if r1.response_json is not None else r1.raw_text[:2000]})
+    rec.expect("第一轮 HTTP 2xx", r1.ok, f"status={r1.status_code} err={r1.error}")
+    output = (r1.response_json or {}).get("output") or []
+    fc = next((it for it in output if it.get("type") == "function_call"), None)
+    rec.expect("output[] 含 type=function_call 项", fc is not None,
+               f"output types={[it.get('type') for it in output]}")
+    if fc is None:
+        return
+    rec.expect("function_call.name 为声明工具 get_weather", fc.get("name") == "get_weather",
+               f"name={fc.get('name')!r}")
+    rec.expect("call_id 非空", bool(fc.get("call_id") or fc.get("id")),
+               f"call_id={fc.get('call_id')!r} id={fc.get('id')!r}")
+    args = json.loads(fc.get("arguments") or "{}")
+    rec.expect("arguments 为合法 JSON 且含 city", isinstance(args.get("city"), str), f"args={args}")
+
+    # 工具结果项回填：function_call 项原样 + function_call_output（真实 call_id）
+    call_id = fc.get("call_id") or fc.get("id")
+    tool_output = json.dumps({"city": "北京", "temperature": 25, "condition": "晴"}, ensure_ascii=False)
+    input2 = [{"role": "user", "content": _WEATHER_Q}, fc,
+              {"type": "function_call_output", "call_id": call_id, "output": tool_output}]
+    req2 = {"model": responses_client.model, "input": input2,
+            "max_output_tokens": 2048, "tools": tools}
+    r2 = responses_client.chat(req2)
+    rec.extra["steps"].append({
+        "step": 2, "request": req2, "status": r2.status_code,
+        "response": r2.response_json if r2.response_json is not None else r2.raw_text[:2000]})
+    rec.attach_result(req2, r2, responses_client.url, responses_client.masked_headers())
+    rec.expect("第二轮 HTTP 2xx（function_call_output 回填被接受）", r2.ok,
+               f"status={r2.status_code} err={r2.error}")
+    rec.expect("最终回答 content 非空", bool(r2.content.strip()), f"content[:100]={r2.content[:100]!r}")
+    rec.expect("最终回答依赖工具结果（包含温度 25）", "25" in r2.content,
+               f"content[:200]={r2.content[:200]!r}")
 
 
-def test_07_messages_tool_use(client, rec):
-    """Messages content[].type=tool_use 与 tool_result 回填（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_07_messages_tool_use(messages_client, rec):
+    """Messages：content[].type=tool_use（id/name/input），tool_result 回填完成最终回答"""
+    tools = [{
+        "name": "get_weather", "description": "查询指定城市的天气。",
+        "input_schema": WEATHER_TOOL["function"]["parameters"],
+    }]
+    req1 = {"model": messages_client.model, "max_tokens": 2048, "tools": tools,
+            "messages": [{"role": "user", "content": _WEATHER_Q}]}
+    r1 = messages_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "step": 1, "request": req1, "status": r1.status_code,
+        "response": r1.response_json if r1.response_json is not None else r1.raw_text[:2000]})
+    rec.expect("第一轮 HTTP 2xx", r1.ok, f"status={r1.status_code} err={r1.error}")
+    content1 = (r1.response_json or {}).get("content") or []
+    tu = next((b for b in content1 if b.get("type") == "tool_use"), None)
+    rec.expect("content[] 含 type=tool_use 块", tu is not None,
+               f"block types={[b.get('type') for b in content1]}")
+    if tu is None:
+        return
+    rec.expect("tool_use.name 为声明工具 get_weather", tu.get("name") == "get_weather",
+               f"name={tu.get('name')!r}")
+    rec.expect("tool_use.id 非空", bool(tu.get("id")), f"id={tu.get('id')!r}")
+    rec.expect("tool_use.input 含 city 参数", isinstance((tu.get("input") or {}).get("city"), str),
+               f"input={tu.get('input')}")
+    rec.expect("stop_reason=tool_use（工具调用结束状态）",
+               (r1.response_json or {}).get("stop_reason") == "tool_use",
+               f"stop_reason={(r1.response_json or {}).get('stop_reason')!r}")
+
+    # tool_result 回填（真实 tool_use_id；assistant 原样含 tool_use 块）
+    tool_payload = json.dumps({"city": "北京", "temperature": 25, "condition": "晴"}, ensure_ascii=False)
+    messages2 = [
+        {"role": "user", "content": _WEATHER_Q},
+        {"role": "assistant", "content": content1},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tu["id"], "content": tool_payload}]},
+    ]
+    req2 = {"model": messages_client.model, "max_tokens": 2048, "tools": tools, "messages": messages2}
+    r2 = messages_client.chat(req2)
+    rec.extra["steps"].append({
+        "step": 2, "request": req2, "status": r2.status_code,
+        "response": r2.response_json if r2.response_json is not None else r2.raw_text[:2000]})
+    rec.attach_result(req2, r2, messages_client.url, messages_client.masked_headers())
+    rec.expect("第二轮 HTTP 2xx（tool_result 回填被接受）", r2.ok,
+               f"status={r2.status_code} err={r2.error}")
+    rec.expect("最终回答 content 非空", bool(r2.content.strip()), f"content[:100]={r2.content[:100]!r}")
+    rec.expect("最终回答依赖工具结果（包含温度 25）", "25" in r2.content,
+               f"content[:200]={r2.content[:200]!r}")

@@ -94,11 +94,57 @@ def test_02_stream_final_usage(client, rec):
     rec.extra["nonstream_usage"] = ns.usage
 
 
-def test_02_responses_usage(client, rec):
-    """Responses：usage.input_tokens/output_tokens/total_tokens 与缓存子集（未交付协议，SKIPPED）"""
-    skip_protocol("Responses")
+def test_02_responses_usage(responses_client, rec):
+    """Responses：input/output/total 齐全且不重复累计；缓存读取按 input_tokens_details.cached_tokens 核对"""
+    req = {"model": responses_client.model, "input": "请用三句话介绍杭州。", "max_output_tokens": 1024}
+    result = responses_client.chat(req)
+    rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    usage = result.usage or {}
+    rec.expect("usage 存在", bool(usage), f"usage={usage}")
+    for k in ("input_tokens", "output_tokens", "total_tokens"):
+        v = usage.get(k)
+        rec.expect(f"usage.{k} 为整数", isinstance(v, int) and not isinstance(v, bool),
+                   f"{k}={v!r}; usage={usage}")
+    it, ot, tt = usage.get("input_tokens"), usage.get("output_tokens"), usage.get("total_tokens")
+    rec.expect("total_tokens = input_tokens + output_tokens（不重复累计）",
+               tt == it + ot, f"total={tt} input={it} output={ot}")
+    details = usage.get("input_tokens_details")
+    cached = (details or {}).get("cached_tokens")
+    rec.expect("缓存读取字段 input_tokens_details.cached_tokens 存在（缺失不记为 0）",
+               isinstance(details, dict) and "cached_tokens" in details,
+               f"input_tokens_details={details}")
+    if isinstance(cached, int):
+        rec.expect("cached_tokens ≤ input_tokens（缓存子集不重复累计）", cached <= it,
+                   f"cached={cached} input={it}")
+        rec.extra["cached_tokens"] = cached
+    reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+    if reasoning is not None:
+        rec.expect("reasoning_tokens ≤ output_tokens（思考为子集不重复累计）", reasoning <= ot,
+                   f"reasoning={reasoning} output={ot}")
 
 
-def test_02_messages_usage(client, rec):
-    """Messages：usage.input_tokens/output_tokens 与 cache_read/cache_creation 分项（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_02_messages_usage(messages_client, rec):
+    """Messages：input/output_tokens 齐全；cache_read/cache_creation 如有返回分别核对，不重复累计"""
+    req = {"model": messages_client.model, "max_tokens": 1024,
+           "messages": [{"role": "user", "content": "请用三句话介绍杭州。"}]}
+    result = messages_client.chat(req)
+    rec.attach_result(req, result, messages_client.url, messages_client.masked_headers())
+    rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
+    usage = result.usage or {}
+    rec.expect("usage 存在", bool(usage), f"usage={usage}")
+    for k in ("input_tokens", "output_tokens"):
+        v = usage.get(k)
+        rec.expect(f"usage.{k} 为整数", isinstance(v, int) and not isinstance(v, bool),
+                   f"{k}={v!r}; usage={usage}")
+    # 缓存读/写计量：如有返回分别核对（缺失不记为 0；不并入 input_tokens 重复累计）
+    for k in ("cache_read_input_tokens", "cache_creation_input_tokens"):
+        if k in usage:
+            v = usage[k]
+            rec.expect(f"{k} 为整数（缓存{'读取' if 'read' in k else '写入'}计量）",
+                       isinstance(v, int) and not isinstance(v, bool) and v >= 0, f"{k}={v!r}")
+        else:
+            rec.check(f"{k} 返回（缓存{'读取' if 'read' in k else '写入'}计量）", False,
+                      f"未返回 {k}（如契约声明需返回请人工核对；不把缺失记为 0）", soft=True)
+    rec.extra["usage_full"] = usage
+    rec.extra["metering_note"] = "Messages 总输入口径按 #13：input_tokens + cache_read_input_tokens；缓存写入另列不重复累计"

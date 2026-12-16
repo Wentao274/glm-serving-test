@@ -184,11 +184,99 @@ def test_14_truncated_thinking_history_probe(client, rec):
               f"status={result.status_code}（接受时需与原厂行为一致，且不得静默改写历史）", soft=True)
 
 
-def test_14_store_previous_response_id(client, rec):
-    """store/previous_response_id 真实续接（Responses 交付范围，未交付 SKIPPED）"""
-    skip_protocol("Responses")
+def test_14_responses_history_replay(responses_client, rec):
+    """Responses instructions/input[] 原生输出项回填：前一轮 output 项入列后仍能引用首轮信息"""
+    req1 = {"model": responses_client.model,
+            "instructions": "你是乐于助人的助手。",
+            "input": "请记住暗号：蓝鲸-731，之后我会问你。", "max_output_tokens": 512}
+    r1 = responses_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "step": 1, "request": req1, "status": r1.status_code,
+        "response": r1.response_json if r1.response_json is not None else r1.raw_text[:1500]})
+    rec.expect("第一轮 HTTP 2xx", r1.ok, f"status={r1.status_code} err={r1.error}")
+    output1 = (r1.response_json or {}).get("output") or []
+    # 原生回填：首轮 user input + 首轮 output 项 + 新一轮 user input
+    input2 = [{"role": "user", "content": "请记住暗号：蓝鲸-731，之后我会问你。"}]
+    input2 += output1
+    input2.append({"role": "user", "content": "我最开始让你记住的暗号是什么？"})
+    req2 = {"model": responses_client.model, "input": input2, "max_output_tokens": 512}
+    r2 = responses_client.chat(req2)
+    rec.extra["steps"].append({
+        "step": 2, "request": req2, "status": r2.status_code,
+        "response": r2.response_json if r2.response_json is not None else r2.raw_text[:1500]})
+    rec.attach_result(req2, r2, responses_client.url, responses_client.masked_headers())
+    rec.expect("第二轮 HTTP 2xx（原生 output 项回填被接受）", r2.ok,
+               f"status={r2.status_code} err={r2.error}")
+    rec.expect("回答引用首轮暗号（蓝鲸-731，历史未被丢弃）", "蓝鲸-731" in r2.content,
+               f"content[:160]={r2.content[:160]!r}")
 
 
-def test_14_messages_thinking_blocks(client, rec):
-    """Messages system/messages[]：思考块与签名按目标协议契约保留（未交付协议，SKIPPED）"""
-    skip_protocol("Messages")
+def test_14_store_previous_response_id(responses_client, rec):
+    """store/previous_response_id 真实续接：第二轮仅凭 previous_response_id 引用首轮信息"""
+    req1 = {"model": responses_client.model,
+            "input": "请记住暗号：蓝鲸-731，之后我会问你。",
+            "max_output_tokens": 512, "store": True}
+    r1 = responses_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "step": 1, "request": req1, "status": r1.status_code,
+        "response": r1.response_json if r1.response_json is not None else r1.raw_text[:1500]})
+    rec.expect("第一轮 HTTP 2xx", r1.ok, f"status={r1.status_code} err={r1.error}")
+    rid = (r1.response_json or {}).get("id")
+    rec.expect("首轮 response.id 非空", bool(rid), f"id={rid!r}")
+    req2 = {"model": responses_client.model,
+            "input": "我最开始让你记住的暗号是什么？",
+            "max_output_tokens": 512, "previous_response_id": rid}
+    r2 = responses_client.chat(req2)
+    rec.extra["steps"].append({
+        "step": 2, "request": req2, "status": r2.status_code,
+        "response": r2.response_json if r2.response_json is not None else r2.raw_text[:1500]})
+    rec.attach_result(req2, r2, responses_client.url, responses_client.masked_headers())
+    if is_4xx(r2.status_code):
+        rec.check("previous_response_id 被支持（真实续接）", False,
+                  f"status={r2.status_code}（交付包含 store/previous_response_id 时必须完成真实续接，"
+                  "只发一次 store=true 不能证明续接成功）[待确认：对应协议公开契约待补]", soft=True)
+        return
+    rec.expect("第二轮 HTTP 2xx", r2.ok, f"status={r2.status_code} err={r2.error}")
+    rec.expect("续接成功：回答引用首轮暗号（蓝鲸-731）", "蓝鲸-731" in r2.content,
+               f"content[:160]={r2.content[:160]!r}")
+
+
+def test_14_messages_thinking_blocks(messages_client, rec):
+    """Messages system/messages[]：思考块与签名按目标协议契约保留并回填，第二轮接受且回答有效"""
+    req1 = {"model": messages_client.model, "max_tokens": 4096,
+            "system": "你是乐于助人的助手。",
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "messages": [{"role": "user", "content": "鸡兔同笼，35 个头 94 只脚，各多少只？"}]}
+    r1 = messages_client.chat(req1)
+    rec.extra.setdefault("steps", []).append({
+        "step": 1, "request": req1, "status": r1.status_code,
+        "response": r1.response_json if r1.response_json is not None else r1.raw_text[:1500]})
+    rec.expect("第一轮 HTTP 2xx", r1.ok, f"status={r1.status_code} err={r1.error}")
+    content1 = (r1.response_json or {}).get("content") or []
+    thinking_blocks = [b for b in content1 if b.get("type") == "thinking"]
+    rec.extra["thinking_block_count"] = len(thinking_blocks)
+    if not thinking_blocks:
+        rec.check("思考块（type=thinking）返回", False,
+                  "首轮未返回 thinking 块（按 Messages 协议契约，思考块与签名保留无法验证）"
+                  "[待确认：对应协议公开契约待补]", soft=True)
+        return
+    rec.expect("思考块含 signature（按协议签名保留）",
+               all(b.get("signature") for b in thinking_blocks),
+               f"signatures={[bool(b.get('signature')) for b in thinking_blocks]}")
+    # 原样回填 assistant（含 thinking 块与签名）+ 新 user
+    messages2 = [
+        {"role": "user", "content": "鸡兔同笼，35 个头 94 只脚，各多少只？"},
+        {"role": "assistant", "content": content1},
+        {"role": "user", "content": "再验证一遍。"},
+    ]
+    req2 = {"model": messages_client.model, "max_tokens": 2048,
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "messages": messages2}
+    r2 = messages_client.chat(req2)
+    rec.extra["steps"].append({
+        "step": 2, "request": req2, "status": r2.status_code,
+        "response": r2.response_json if r2.response_json is not None else r2.raw_text[:1500]})
+    rec.attach_result(req2, r2, messages_client.url, messages_client.masked_headers())
+    rec.expect("第二轮 HTTP 2xx（思考块与签名回填被接受）", r2.ok,
+               f"status={r2.status_code} err={r2.error}")
+    rec.expect("有效最终回答 content 非空", bool(r2.content.strip()))
