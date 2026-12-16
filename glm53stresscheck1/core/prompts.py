@@ -12,16 +12,25 @@ from cache_ttl.core.prompts import build_tail, build_warm_prompt, new_nonce
 
 
 def build_tier_prompts(target_tokens: int, requests: int,
-                       shared_prefix: bool = True) -> list[str]:
-    """返回 requests 个目标规模的 prompt（实际 prompt_tokens 以服务端 usage 为准）。
+                       shared_prefix: bool = True) -> dict:
+    """构造一档压测 prompt 包（实际 prompt_tokens 以服务端 usage 为准）。
 
-    shared_prefix=True：同一主体（含 nonce 头）+ 每请求不同随机尾（约 5% 长度）。
-    shared_prefix=False：每请求独立 nonce 主体（前缀缓存基本不命中）。
+    返回：
+      shared_body: 共享主体全文（shared_prefix=True 时）；独立构造时为 None。
+      items: [(full_prompt, tail_text)] —— 每请求完整 prompt 与其随机尾。
+    证据保存策略：共享主体只存一份全文，每请求 tail 单独记录，
+    即可完整重建每个原始请求（shared_body + tail），避免重复存储大 prompt。
     """
     if shared_prefix:
         body = build_warm_prompt(int(target_tokens * 0.95), new_nonce())
         tail_len = max(int(target_tokens * 0.05 * 4), 64)  # 尾部约 5%（按字符估算）
-        return [body + build_tail(tail_len) + f" [req-{i}-{uuid.uuid4().hex[:8]}]"
-                for i in range(requests)]
-    return [build_warm_prompt(target_tokens, new_nonce()) + f" [req-{i}-{uuid.uuid4().hex[:8]}]"
-            for i in range(requests)]
+        items = []
+        for i in range(requests):
+            tail = build_tail(tail_len) + f" [req-{i}-{uuid.uuid4().hex[:8]}]"
+            items.append((body + tail, tail))
+        return {"shared_body": body, "items": items}
+    items = []
+    for i in range(requests):
+        tail = f" [req-{i}-{uuid.uuid4().hex[:8]}]"
+        items.append((build_warm_prompt(target_tokens, new_nonce()) + tail, tail))
+    return {"shared_body": None, "items": items}

@@ -26,9 +26,16 @@ class ReqResult:
     error: str | None = None
     tpot_ms: float | None = None   # per-request (latency−TTFT)/(completion_tokens−1)
     raw_usage: dict = field(default_factory=dict)
+    # 证据字段：原始请求与响应
+    tail_text: str = ""            # 该请求随机尾（配合 shared_body 重建原始 prompt）
+    request: dict = field(default_factory=dict)   # 完整请求体（model/max_tokens/stream）
+    response_json: dict | None = None             # 流式重组后的响应对象
+    raw_sse: str = ""              # 原始 SSE 流（截断保存）
+    response_headers: dict = field(default_factory=dict)
 
 
-def _one(settings, prompt: str, index: int, output_tokens: int, timeout: float) -> ReqResult:
+def _one(settings, prompt: str, index: int, output_tokens: int, timeout: float,
+         tail_text: str = "") -> ReqResult:
     client = VendorClient(settings.base_url, settings.api_key, settings.model, timeout)
     req = {
         "model": settings.model,
@@ -59,13 +66,21 @@ def _one(settings, prompt: str, index: int, output_tokens: int, timeout: float) 
         error=result.error,
         tpot_ms=tpot,
         raw_usage=usage,
+        tail_text=tail_text,
+        request=req,
+        response_json=result.response_json,
+        raw_sse=(result.raw_text or "")[:262144],  # 原始 SSE 截断保存（256KB/请求）
+        response_headers=result.response_headers or {},
     )
 
 
-def run_tier(settings, prompts: list[str], concurrency: int,
+def run_tier(settings, prompts: list, concurrency: int,
              output_tokens: int, timeout: float) -> list[ReqResult]:
-    """以固定并发执行一档全部流式请求，返回逐请求结果。"""
+    """以固定并发执行一档全部流式请求，返回逐请求结果。
+
+    prompts 元素为 (full_prompt, tail_text) 元组（tail 用于证据重建）。
+    """
     with ThreadPoolExecutor(max_workers=concurrency) as ex:
-        futures = [ex.submit(_one, settings, prompt, i, output_tokens, timeout)
-                   for i, prompt in enumerate(prompts)]
+        futures = [ex.submit(_one, settings, full, i, output_tokens, timeout, tail)
+                   for i, (full, tail) in enumerate(prompts)]
         return [f.result() for f in futures]

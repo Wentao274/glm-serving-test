@@ -15,6 +15,7 @@ from engineering.core.config import Settings, from_pytest_config
 from engineering.core.recorder import CaseRecord, Collector
 
 from glm53stresscheck1.core.report import build_summary, render_stress_html
+from glm53stresscheck1.core.evidence import write_evidence
 
 SETTINGS: Settings | None = None
 COLLECTOR: Collector | None = None
@@ -184,12 +185,16 @@ def pytest_sessionfinish(session, exitstatus):
     payload = collector.to_dict()
     payload["meta"] = meta
     payload["stress_tiers"] = [
-        {k: v for k, v in t.items() if k != "results"} for t in STRESS_TIERS
+        {k: v for k, v in t.items() if k not in ("results", "warmup_results")}
+        for t in STRESS_TIERS
     ]
     data_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     html_path.write_text(render_stress_html(STRESS_TIERS, meta), encoding="utf-8")
     summary_path.write_text(json.dumps(build_summary(STRESS_TIERS), ensure_ascii=False, indent=2),
                             encoding="utf-8")
+    # 证据输出：原始请求数据（requests.jsonl）、执行日志（stress.log）、
+    # 共享 prompt 全文、每请求原始 SSE（responses/），供客户复核与审计
+    write_evidence(out_dir, STRESS_TIERS)
 
     ttft_ok = sum(1 for t in STRESS_TIERS if t["ttft_pass"])
     tpot_ok = sum(1 for t in STRESS_TIERS if t["tpot_pass"])

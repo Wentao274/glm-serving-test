@@ -44,17 +44,16 @@ def test_stress_ttft_tpot(client, rec, settings, stress_cfg, spec):
     if spec["label"] not in [s["label"] for s in _selected_specs(stress_cfg)]:
         pytest.skip(f"档位 {spec['label']} 未在 --stress-tiers 中选择")
 
-    prompts = build_tier_prompts(spec["target"], stress_cfg.effective_requests,
-                                 shared_prefix=stress_cfg.shared_prefix)
+    prompt_pack = build_tier_prompts(spec["target"], stress_cfg.effective_requests,
+                                     shared_prefix=stress_cfg.shared_prefix)
 
     # 预热环节：与正式请求同构的预热请求（共享前缀促使缓存建立、消除冷启动），不计入统计
     warmup_results = []
     if stress_cfg.warmup_requests > 0:
-        warmup_prompts = prompts[:stress_cfg.warmup_requests]
-        warmup_results = run_tier(settings, warmup_prompts, stress_cfg.concurrency,
-                                  stress_cfg.output_tokens, settings.timeout)
+        warmup_results = run_tier(settings, prompt_pack["items"][:stress_cfg.warmup_requests],
+                                  stress_cfg.concurrency, stress_cfg.output_tokens, settings.timeout)
 
-    results = run_tier(settings, prompts, stress_cfg.concurrency,
+    results = run_tier(settings, prompt_pack["items"], stress_cfg.concurrency,
                        stress_cfg.output_tokens, settings.timeout)
     stats = summarize(results)
 
@@ -76,6 +75,8 @@ def test_stress_ttft_tpot(client, rec, settings, stress_cfg, spec):
             "requests": stress_cfg.effective_requests,
             "warmup": {"requests": len(warmup_results),
                        "succeeded": sum(1 for r in warmup_results if r.ok)},
+            "shared_body": prompt_pack["shared_body"],
+            "warmup_results": warmup_results,
             "stats": stats, "results": results,
             "ttft_pass": ttft_pass, "tpot_pass": tpot_pass}
     STRESS_TIERS.append(tier)
