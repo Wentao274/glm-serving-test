@@ -158,7 +158,7 @@ def render_stress_html(tiers: list[dict], meta: dict[str, Any]) -> str:
   <div class="verdict {verdict_cls}">{_esc(verdict_text)}<small>{_esc(verdict_sub)}</small></div>
 
   <div class="section-title">第一部分：TTFT 基线测试结论（按输入长度分档）</div>
-  <p class="section-desc">判定规则：TTFT avg ≤ 达标线 avg（基线×1.3）且 TTFT p90 ≤ 达标线 P90（基线×1.5），且该档全部请求成功。测试条件：stream=true、max_tokens=512、并发=10、每档请求数=并发×5。</p>
+  <p class="section-desc">判定规则：TTFT avg ≤ 达标线 avg（基线×1.3）且 TTFT p90 ≤ 达标线 P90（基线×1.5），且该档全部请求成功。测试条件：stream=true、max_tokens={tiers[0].get('output_tokens', 512)}、并发={tiers[0].get('concurrency', 10)}、每档请求数={tiers[0].get('requests', 50)}。</p>
   <table class="stress">
     <tr><th>输入长度区间</th><th>输出长度</th><th>并发数</th><th>成功/总请求数</th>
         <th>TTFT avg（实测）</th><th>TTFT p90（实测）</th>

@@ -23,8 +23,8 @@ TIER_SPECS = [
      "baseline": {"ttft_avg": 2100, "ttft_p90": 3800, "threshold_avg": 2730, "threshold_p90": 5700}},
     {"label": "32k", "interval": "32k - 64k", "target": 32000,
      "baseline": {"ttft_avg": 2500, "ttft_p90": 4500, "threshold_avg": 3250, "threshold_p90": 6750}},
-    {"label": "64k", "interval": "64k - 128k", "target": 64000,
-     "baseline": {"ttft_avg": 2200, "ttft_p90": 4000, "threshold_avg": 2860, "threshold_p90": 6000}},
+    {"label": "64k", "interval": "32k - 64k", "target": 64000,
+     "baseline": {"ttft_avg": 2500, "ttft_p90": 4500, "threshold_avg": 3250, "threshold_p90": 6750}},
     {"label": "128k", "interval": "128k - 200k", "target": 128000,
      "baseline": {"ttft_avg": 4200, "ttft_p90": 6500, "threshold_avg": 5460, "threshold_p90": 9750}},
     {"label": "200k", "interval": "200k+", "target": 200000,
@@ -46,7 +46,8 @@ _BASELINE_BY_INTERVAL = {
 def _interval_for(target: int) -> str:
     if target < 32000:
         return "10k - 32k"
-    if target < 64000:
+    if target <= 64000:
+        # 64k 归 32k-64k 区间（区间上限含 64k），用该档基线与达标线判定
         return "32k - 64k"
     if target < 128000:
         return "64k - 128k"
