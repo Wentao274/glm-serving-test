@@ -204,30 +204,7 @@ else
     echo "未发现本仓库残留进程"
 fi
 
-echo "=== 同步代码 ==="
 mkdir -p ${BUILD_OUTPUT_DIR}
-BEFORE=\$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-echo "同步前代码: \${BEFORE}"
-# TLS/网络抖动常见，重试 3 次后才认定同步失败
-SYNC_STATUS="failed"
-for i in 1 2 3; do
-    if git pull --ff-only; then
-        SYNC_STATUS="ok"
-        break
-    fi
-    echo "git pull 第 \${i} 次失败，5s 后重试..."
-    sleep 5
-done
-AFTER=\$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-echo "同步后代码: \${AFTER} (git pull: \${SYNC_STATUS})"
-{
-    echo "githash=\${AFTER}"
-    echo "gitbefore=\${BEFORE}"
-    echo "gitsync=\${SYNC_STATUS}"
-} > ${BUILD_OUTPUT_DIR}/code_version.properties
-if [ "\${SYNC_STATUS}" = "failed" ]; then
-    echo "警告: git pull 失败，本次将使用旧代码 \${AFTER} 继续测试（结果按旧代码口径）"
-fi
 
 echo "=== 检查并创建虚拟环境 ==="
 if [ ! -d ".venv" ]; then
@@ -614,7 +591,6 @@ ${gitSyncFailed ? "<div style='background-color: #ff9800; color: white; padding:
     <tr><th>跳过 / 错误</th><td>${stats.skipped ?: 'N/A'} / ${stats.errors ?: 'N/A'}</td></tr>
     ${baselineRow}
     ${evidenceRow}
-    <tr><th>测试代码版本</th><td>${codeVer.githash ?: 'N/A'}${codeVer.gitsync ? "（git pull: ${codeVer.gitsync}）" : ''}</td></tr>
     <tr><th>通过率</th><td>${rateLabel}</td></tr>
     <tr><th>测试结果</th><td style="color: ${bannerColor}; font-weight: bold;">${resultLabel}</td></tr>
     <tr><th>执行时间</th><td>${currentBuild.durationString}</td></tr>
