@@ -99,7 +99,8 @@ elif [ "${SUITE}" = "glm53stresscheck1" ]; then
     fi
 fi
 
-echo "[run_suite] python run_tests.py ${SUITE} ${ARGS[*]}"
+# 打印执行命令时脱敏 API key（避免完整 key 写入 Jenkins 控制台日志）
+echo "[run_suite] python run_tests.py ${SUITE} ${ARGS[*]}" | sed -E 's/(--api-key|--official-api-key) [^ ]+/\1 ****/g'
 RC=0
 python run_tests.py "${SUITE}" "${ARGS[@]}" || RC=$?
 
