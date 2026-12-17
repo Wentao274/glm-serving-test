@@ -74,12 +74,13 @@ def _run_ttl_case(client, rec, cache_tuning, *, interval: float, j: dict) -> Non
     j["measured"] = f"间隔 {actual:.1f}s 后 cached_tokens={cached or 0:,}（命中率 {rate:.2%}）"
     rec.extra["compute"] = (f"TTL 判定：warm 后间隔 {actual:.1f}s（要求 ≥ {interval}s）再请求，"
                             f"cached_tokens={cached or 0:,} > 0 即视为仍命中；"
-                            f"命中率 = {cached or 0:,} ÷ {pt:,} = {rate:.2%}（证据参考）")
+                            f"命中率 = {cached or 0:,} ÷ {pt:,} = {rate:.2%}（硬阈值 ≥80%）")
     rec.expect(f"间隔 {interval}s 后缓存仍命中（cached_tokens > 0）",
                cached is not None and cached > 0,
                f"实际间隔 {actual:.1f}s，cached_tokens={cached}")
-    rec.check("TTL 观测点命中率 ≥ 80%（证据参考）", rate >= 0.80,
-              f"命中率={rate:.2%}", soft=True)
+    # 按客户要求加严：TTL 观测点命中率 ≥80% 为硬判定（低于即失败）
+    rec.expect("TTL 观测点命中率 ≥ 80%（硬阈值）", rate >= 0.80,
+               f"命中率={rate:.2%}（cached={cached or 0:,} / prompt={pt:,}）")
     j["met"] = True
 
 

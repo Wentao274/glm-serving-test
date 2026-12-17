@@ -16,6 +16,7 @@ pipeline {
 
         // ---------------- 工程验收参数（SUITE=engineering / glm53selfcheck1 时生效） ----------------
         string(name: 'ENG_FILTER', defaultValue: '', description: 'pytest -k 过滤表达式（空=全量），如 "test_07"、"test_05 or test_06"')
+        string(name: 'SELFCHECK_CATEGORY', defaultValue: '', description: '自测二检查项类别（01~16，支持逗号多选如 03、03,05,07，空=全量。01 三协议/02 usage/03 思考/04 采样/05 流式/06 结构化/07 工具闭环/08 错误码/09 边界/10 可观测/11 超时/12 模态/13 Token对齐/14 历史回填/15 缓存/16 内置扩展；优先级高于 ENG_FILTER')
         booleanParam(name: 'VENDOR_INCLUDE_HEAVY', defaultValue: false, description: '供应商侧：运行重负载用例（#10 完整 1 小时流式保活验证）')
         booleanParam(name: 'OFFICIAL_INCLUDE_HEAVY', defaultValue: false, description: '官方侧：运行重负载用例（不开启则官方侧 heavy 用例标记为 SKIPPED 跳过）')
         string(name: 'OFFICIAL_BASE_URL', defaultValue: 'https://open.bigmodel.cn/api', description: '官方 API 统一根地址（默认智谱 https://open.bigmodel.cn/api，可覆盖；三协议端点自动拼接：Chat→/paas/v4/chat/completions、Responses→/v1/responses、Messages→/anthropic/v1/messages。用于 #4 采样对照、COMPARE_OFFICIAL 双跑及 #13 输入 Token 对齐')
@@ -33,11 +34,11 @@ pipeline {
         string(name: 'CACHE_TTL_FULL_INTERVAL', defaultValue: '600', description: 'CACHE-03 TTL 间隔秒数（基线参考 600s，默认 600）')
 
         // ---------------- 性能基线参数（SUITE=glm53stresscheck1 时生效） ----------------
-        string(name: 'STRESS_TIERS', defaultValue: '10k,32k,64k,128k,200k', description: '输入长度档位（逗号分隔，区间下限），默认 10k,32k,64k,128k,200k')
+        string(name: 'STRESS_TIERS', defaultValue: '16k,64k,100k', description: '输入长度档位（逗号分隔，区间下限），默认 16k,64k,100k（Checklist 口径；可覆盖为标准档 10k,32k,64k,128k,200k 或任意 <N>k）')
         string(name: 'STRESS_CONCURRENCY', defaultValue: '10', description: '并发数（默认 10，与 PDF 测试条件一致）')
-        string(name: 'STRESS_REQUESTS_PER_TIER', defaultValue: '', description: '每档请求数（默认=并发数×5，即 50；可覆盖）')
+        string(name: 'STRESS_REQUESTS_PER_TIER', defaultValue: '10', description: '每档请求数（默认 10（Checklist 每档 10 次）；可覆盖为并发数×5=50 或其他值）')
         string(name: 'STRESS_OUTPUT_TOKENS', defaultValue: '512', description: 'max_tokens 输出长度（默认 512，与 PDF 一致）')
-        string(name: 'STRESS_WARMUP_REQUESTS', defaultValue: '5', description: '每档预热请求数（与正式请求同构、促使前缀缓存建立并消除冷启动，不计入统计；默认 5，0=不预热）')
+        string(name: 'STRESS_WARMUP_REQUESTS', defaultValue: '0', description: '每档预热请求数（与正式请求同构、促使前缀缓存建立并消除冷启动，不计入统计；默认 0=不预热，可按需设置为 >0）')
         booleanParam(name: 'STRESS_NO_SHARED_PREFIX', defaultValue: false, description: '每请求全独立 prompt（不共享前缀，测冷启动 TTFT；默认共享 95% 前缀利用缓存降本）')
 
         // ---------------- 通用 ----------------
@@ -94,7 +95,7 @@ pipeline {
                         println("每档预热:     ${params.STRESS_WARMUP_REQUESTS} 请求（不计入统计）")
                         println("独立 prompt:  ${params.STRESS_NO_SHARED_PREFIX}")
                     } else if (params.SUITE == 'glm53selfcheck1') {
-                        println("用例过滤:     ${params.ENG_FILTER ?: '(全量)'}")
+                        println("用例过滤:     ${params.SELFCHECK_CATEGORY?.trim() ? "类别 ${params.SELFCHECK_CATEGORY}" : (params.ENG_FILTER ?: '(全量)')}")
                         println("重负载(#9/#11/#15):  ${params.VENDOR_INCLUDE_HEAVY}")
                         println("官方对照端(#13): ${params.OFFICIAL_BASE_URL ? params.OFFICIAL_BASE_URL : '(未配置，#13 SKIPPED)'}")
                         println("官方双跑对比: ${params.COMPARE_OFFICIAL ? "开启（范围: ${params.COMPARE_FILTER ?: '(全量)'}）" : '关闭'}")
@@ -288,6 +289,17 @@ ENDSSH"""
                     def apiKey = params.API_KEY?.toString()?.trim()
                     if (!apiKey) { apiKey = 'EMPTY' }
                     def officialKey = params.OFFICIAL_API_KEY?.toString()?.trim() ?: ''
+                    // SELFCHECK_CATEGORY（01~16 编号，支持逗号多选）优先于 ENG_FILTER：
+                    // 自动映射为 pytest -k 模块过滤表达式（test_01~test_16），无需 pytest marker
+                    def engFilter = params.ENG_FILTER
+                    if (params.SELFCHECK_CATEGORY?.trim()) {
+                        def cats = params.SELFCHECK_CATEGORY.split(',').collect { it.trim() }.findAll { it }
+                        def invalid = cats.findAll { !(it ==~ /^(0[1-9]|1[0-6])$/) }
+                        if (invalid) {
+                            error("SELFCHECK_CATEGORY 含非法类别编号: ${invalid}（允许 01~16，支持逗号多选）")
+                        }
+                        engFilter = cats.collect { "test_${it}" }.join(' or ')
+                    }
                     sshagent(credentials: ["${SSH_CREDENTIALS}"]) {
                         catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
                             sh """
@@ -301,7 +313,7 @@ export KST_BASE_URL="${env.BASE_URL_V1}"
 export KST_API_KEY="${apiKey}"
 export KST_MODEL="${params.MODEL}"
 export KST_OUT_DIR="${params.WORK_DIR}/${BUILD_OUTPUT_DIR}"
-export ENG_FILTER="${params.ENG_FILTER}"
+export ENG_FILTER="${engFilter}"
 export ENG_INCLUDE_HEAVY="${params.VENDOR_INCLUDE_HEAVY}"
 export OFFICIAL_BASE_URL="${params.OFFICIAL_BASE_URL}"
 export OFFICIAL_API_KEY="${officialKey}"
@@ -548,6 +560,8 @@ fi
                             : 'GLM-5.3功能兼容性验收'
                         def filterRow = isCache
                             ? "<tr><th>用例过滤</th><td>${params.CACHE_FILTER ?: '(全量)'}</td></tr>"
+                            : isSelfcheck
+                            ? "<tr><th>检查项类别</th><td>${params.SELFCHECK_CATEGORY?.trim() ? params.SELFCHECK_CATEGORY : (params.ENG_FILTER ?: '(全量)')}</td></tr>"
                             : isStress
                             ? "<tr><th>输入档位</th><td>${params.STRESS_TIERS}</td></tr>"
                             : "<tr><th>用例过滤</th><td>${params.ENG_FILTER ?: '(全量)'}</td></tr>"
