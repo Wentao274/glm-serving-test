@@ -21,14 +21,14 @@ from glm53stresscheck1.core.stress import run_tier
 TIER_SPECS = [
     {"label": "10k", "interval": "10k - 32k", "target": 10000,
      "baseline": {"ttft_avg": 2100, "ttft_p90": 3800, "threshold_avg": 2730, "threshold_p90": 5700}},
-    {"label": "32k", "interval": "32k - 64k", "target": 32000,
-     "baseline": {"ttft_avg": 2500, "ttft_p90": 4500, "threshold_avg": 3250, "threshold_p90": 6750}},
+    {"label": "32k", "interval": "10k - 32k", "target": 32000,
+     "baseline": {"ttft_avg": 2100, "ttft_p90": 3800, "threshold_avg": 2730, "threshold_p90": 5700}},
     {"label": "64k", "interval": "32k - 64k", "target": 64000,
      "baseline": {"ttft_avg": 2500, "ttft_p90": 4500, "threshold_avg": 3250, "threshold_p90": 6750}},
-    {"label": "128k", "interval": "128k - 200k", "target": 128000,
+    {"label": "128k", "interval": "64k - 128k", "target": 128000,
+     "baseline": {"ttft_avg": 2200, "ttft_p90": 4000, "threshold_avg": 2860, "threshold_p90": 6000}},
+    {"label": "200k", "interval": "128k - 200k", "target": 200000,
      "baseline": {"ttft_avg": 4200, "ttft_p90": 6500, "threshold_avg": 5460, "threshold_p90": 9750}},
-    {"label": "200k", "interval": "200k+", "target": 200000,
-     "baseline": {"ttft_avg": 6500, "ttft_p90": 10000, "threshold_avg": 8450, "threshold_p90": 15000}},
 ]
 
 _TPOT_LIMIT = {"avg": 13.0, "p50": 16.0, "p90": 18.0}
@@ -44,14 +44,15 @@ _BASELINE_BY_INTERVAL = {
 
 
 def _interval_for(target: int) -> str:
-    if target < 32000:
+    # 区间边界值归"以该值为上限的区间"（区间上限含）：
+    # 32k→10k-32k、64k→32k-64k、128k→64k-128k、200k→128k-200k、>200k→200k+
+    if target <= 32000:
         return "10k - 32k"
     if target <= 64000:
-        # 64k 归 32k-64k 区间（区间上限含 64k），用该档基线与达标线判定
         return "32k - 64k"
-    if target < 128000:
+    if target <= 128000:
         return "64k - 128k"
-    if target < 200000:
+    if target <= 200000:
         return "128k - 200k"
     return "200k+"
 
