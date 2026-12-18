@@ -201,7 +201,7 @@ def test_04_long_output_real_sample(client, rec):
     """长输出能力（实际长样本）：max_tokens=8192 生成长文（预留思考预算），completion_tokens ≥ 1000"""
     req = chat_req(client.model,
                    content="请写一份详细的《分布式系统缓存设计》技术文档，包含至少 8 个章节，每章不少于 200 字。",
-                   max_tokens=8192)
+                   max_tokens=32768)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, result, "长输出")

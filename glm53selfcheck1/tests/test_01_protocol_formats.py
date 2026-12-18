@@ -114,7 +114,7 @@ def test_01_responses_stream(responses_client, rec):
 
 def test_01_messages_nonstream(messages_client, rec):
     """Messages 非流式：messages[]/system → content[]，角色/内容类型/模型回显/结束状态完整"""
-    req = {"model": messages_client.model, "max_tokens": 1024,
+    req = {"model": messages_client.model, "max_tokens": 8192,
            "system": "你是乐于助人的助手。",
            "messages": [{"role": "user", "content": "用一句话介绍你自己。"}]}
     result = messages_client.chat(req)
@@ -140,7 +140,7 @@ def test_01_messages_nonstream(messages_client, rec):
 
 def test_01_messages_stream(messages_client, rec):
     """Messages 流式：message_start/内容块 start/delta/stop/message_delta/message_stop 完整序列"""
-    req = {"model": messages_client.model, "max_tokens": 1024, "stream": True,
+    req = {"model": messages_client.model, "max_tokens": 8192, "stream": True,
            "messages": [{"role": "user", "content": "用一句话介绍你自己。"}]}
     result = messages_client.chat(req)
     rec.attach_result(req, result, messages_client.url, messages_client.masked_headers())
