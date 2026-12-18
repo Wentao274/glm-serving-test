@@ -17,7 +17,7 @@ from glm53selfcheck1.core.helpers import (
 _WEATHER_Q = "北京今天天气怎么样？"
 
 
-def _first_tool_call(client, rec, content: str = _WEATHER_Q, max_tokens: int = 2048):
+def _first_tool_call(client, rec, content: str = _WEATHER_Q, max_tokens: int = 8192):
     """第一轮：触发工具调用并返回 (req, result)。失败由调用方断言。"""
     req = chat_req(client.model, content=content, max_tokens=max_tokens,
                    tools=BASIC_TOOLS, tool_choice="auto")
@@ -31,7 +31,7 @@ def _first_tool_call(client, rec, content: str = _WEATHER_Q, max_tokens: int = 2
 
 def test_07_no_tools_plain_chat(client, rec):
     """无工具：普通请求不返回 tool_calls，正常文本回答"""
-    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=512)
+    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -41,7 +41,7 @@ def test_07_no_tools_plain_chat(client, rec):
 
 def test_07_single_tool_auto(client, rec):
     """单工具 + tool_choice=auto（唯一声明值）：type/function.name/arguments 结构合法"""
-    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=2048,
+    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=8192,
                    tools=[WEATHER_TOOL], tool_choice="auto")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -62,7 +62,7 @@ def test_07_single_tool_auto(client, rec):
 
 def test_07_multi_candidate_auto_select(client, rec):
     """多候选工具：模型主动选择（股票问题应从 weather/stock 中选择正确工具）"""
-    req = chat_req(client.model, content="帮我查一下 600519 的最新价格。", max_tokens=2048,
+    req = chat_req(client.model, content="帮我查一下 600519 的最新价格。", max_tokens=8192,
                    tools=BASIC_TOOLS, tool_choice="auto")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -78,7 +78,7 @@ def test_07_multi_candidate_auto_select(client, rec):
 
 def test_07_tool_choice_none_contract_probe(client, rec):
     """tool_choice=none（契约对照，非必须支持）：接受时不得返回 tool_calls；拒绝按原厂记录"""
-    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=2048,
+    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=8192,
                    tools=BASIC_TOOLS, tool_choice="none")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -94,7 +94,7 @@ def test_07_tool_choice_none_contract_probe(client, rec):
 
 def test_07_tool_choice_required_contract_probe(client, rec):
     """tool_choice=required（契约对照）：接受时应返回 tool_calls；拒绝按原厂记录"""
-    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=2048,
+    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=8192,
                    tools=BASIC_TOOLS, tool_choice="required")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -110,7 +110,7 @@ def test_07_tool_choice_required_contract_probe(client, rec):
 
 def test_07_tool_choice_named_function_contract_probe(client, rec):
     """tool_choice=指定函数对象（契约对照）：接受时应调用 get_weather"""
-    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=2048,
+    req = chat_req(client.model, content=_WEATHER_Q, max_tokens=8192,
                    tools=BASIC_TOOLS,
                    tool_choice={"type": "function", "function": {"name": "get_weather"}})
     result = client.chat(req)
@@ -145,7 +145,7 @@ def test_07_multi_step_closed_loop(client, rec):
          "tool_calls": r1.tool_calls},
         {"role": "tool", "tool_call_id": call_id, "content": tool_payload},
     ]
-    req2 = chat_req(client.model, messages=messages, max_tokens=2048,
+    req2 = chat_req(client.model, messages=messages, max_tokens=8192,
                     tools=BASIC_TOOLS, tool_choice="auto")
     r2 = client.chat(req2)
     rec.extra["steps"].append({
@@ -174,7 +174,7 @@ def test_07_error_tool_result(client, rec):
         {"role": "tool", "tool_call_id": call_id,
          "content": json.dumps({"error": "天气服务暂时不可用，请稍后重试"}, ensure_ascii=False)},
     ]
-    req2 = chat_req(client.model, messages=messages, max_tokens=2048, tools=BASIC_TOOLS)
+    req2 = chat_req(client.model, messages=messages, max_tokens=8192, tools=BASIC_TOOLS)
     r2 = client.chat(req2)
     rec.extra["steps"].append({
         "step": 2, "request": req2, "status": r2.status_code,
@@ -246,7 +246,7 @@ def test_07_responses_function_call(responses_client, rec):
         "parameters": WEATHER_TOOL["function"]["parameters"],
     }]
     req1 = {"model": responses_client.model, "input": _WEATHER_Q,
-            "max_output_tokens": 2048, "tools": tools}
+            "max_output_tokens": 8192, "tools": tools}
     r1 = responses_client.chat(req1)
     rec.extra.setdefault("steps", []).append({
         "step": 1, "request": req1, "status": r1.status_code,
@@ -271,7 +271,7 @@ def test_07_responses_function_call(responses_client, rec):
     input2 = [{"role": "user", "content": _WEATHER_Q}, fc,
               {"type": "function_call_output", "call_id": call_id, "output": tool_output}]
     req2 = {"model": responses_client.model, "input": input2,
-            "max_output_tokens": 2048, "tools": tools}
+            "max_output_tokens": 8192, "tools": tools}
     r2 = responses_client.chat(req2)
     rec.extra["steps"].append({
         "step": 2, "request": req2, "status": r2.status_code,
@@ -290,7 +290,7 @@ def test_07_messages_tool_use(messages_client, rec):
         "name": "get_weather", "description": "查询指定城市的天气。",
         "input_schema": WEATHER_TOOL["function"]["parameters"],
     }]
-    req1 = {"model": messages_client.model, "max_tokens": 2048, "tools": tools,
+    req1 = {"model": messages_client.model, "max_tokens": 8192, "tools": tools,
             "messages": [{"role": "user", "content": _WEATHER_Q}]}
     r1 = messages_client.chat(req1)
     rec.extra.setdefault("steps", []).append({
@@ -319,7 +319,7 @@ def test_07_messages_tool_use(messages_client, rec):
         {"role": "assistant", "content": content1},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tu["id"], "content": tool_payload}]},
     ]
-    req2 = {"model": messages_client.model, "max_tokens": 2048, "tools": tools, "messages": messages2}
+    req2 = {"model": messages_client.model, "max_tokens": 8192, "tools": tools, "messages": messages2}
     r2 = messages_client.chat(req2)
     rec.extra["steps"].append({
         "step": 2, "request": req2, "status": r2.status_code,

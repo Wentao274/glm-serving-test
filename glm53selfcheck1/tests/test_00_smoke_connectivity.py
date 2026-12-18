@@ -25,7 +25,7 @@ def test_smoke_models_endpoint(client, rec):
 
 def test_smoke_minimal_chat(client, rec):
     """最小 chat 请求返回 200，content/usage 结构完整且模型回显一致"""
-    req = chat_req(client.model, max_tokens=1024)
+    req = chat_req(client.model, max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")

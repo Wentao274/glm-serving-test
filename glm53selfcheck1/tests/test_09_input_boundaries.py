@@ -79,7 +79,7 @@ def test_09_model_missing(client, rec):
 
 def test_09_unknown_field_probe(client, rec):
     """未知字段：合法请求附带未声明字段（接受/忽略按原厂，不得影响合法输入的处理）"""
-    req = chat_req(client.model, content=_Q, max_tokens=1024, gst_unknown_field="probe-value")
+    req = chat_req(client.model, content=_Q, max_tokens=8192, gst_unknown_field="probe-value")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("响应为合法终态（2xx 或 4xx）", result.ok or is_4xx(result.status_code),

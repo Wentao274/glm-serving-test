@@ -18,7 +18,7 @@ _JSON_Q = '请用 JSON 回答，对象包含 name（字符串，值为 "glm"）�
 
 def test_06_response_format_text(client, rec):
     """response_format.type=text（声明值）：普通文本回答"""
-    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=512,
+    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=8192,
                    response_format={"type": "text"})
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -28,7 +28,7 @@ def test_06_response_format_text(client, rec):
 
 def test_06_json_object_semantics(client, rec):
     """json_object：可解析 JSON 且字段与业务语义正确（name 字符串/age 整数）"""
-    req = chat_req(client.model, content=_JSON_Q, max_tokens=2048,
+    req = chat_req(client.model, content=_JSON_Q, max_tokens=8192,
                    response_format={"type": "json_object"})
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -161,7 +161,7 @@ def test_06_function_strict_probe(client, rec):
     import copy
     tools = copy.deepcopy(BASIC_TOOLS)
     tools[0]["function"]["strict"] = True
-    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=8192,
                    tools=tools, tool_choice="auto")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -178,7 +178,7 @@ def test_06_function_strict_probe(client, rec):
 
 def test_06_messages_not_apply_chat_format(messages_client, rec):
     """Messages 不直接套用 Chat 的 response_format：携带该字段仅作接受性对照，输出仍按原生 content[] 结构"""
-    req = {"model": messages_client.model, "max_tokens": 512,
+    req = {"model": messages_client.model, "max_tokens": 8192,
            "response_format": {"type": "json_object"},
            "messages": [{"role": "user", "content": "用一句话介绍你自己。"}]}
     result = messages_client.chat(req)
@@ -202,7 +202,7 @@ def test_06_responses_text_format(responses_client, rec):
     """Responses text.format=json_object：支持时 output_text 可解析；不支持按接受性探针记录"""
     req = {"model": responses_client.model,
            "input": '请用 JSON 回答，对象包含 name（字符串，值为 "glm"）和 age（整数，值为 3）两个字段，不要输出其他内容。',
-           "max_output_tokens": 2048,
+           "max_output_tokens": 8192,
            "text": {"format": {"type": "json_object"}}}
     result = responses_client.chat(req)
     rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())

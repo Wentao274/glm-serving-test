@@ -16,7 +16,7 @@ _FINISH_REASONS = {"stop", "length", "tool_calls", "content_filter"}
 
 def test_01_chat_nonstream_format(client, rec):
     """Chat 非流式：messages[] → choices[].message，角色/内容类型/模型回显/结束状态完整"""
-    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=1024)
+    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -42,7 +42,7 @@ def test_01_chat_nonstream_format(client, rec):
 
 def test_01_chat_stream_format(client, rec):
     """Chat 流式：SSE data 序列、choices[].delta、finish_reason 与 data: [DONE] 终结"""
-    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=1024, stream=True)
+    req = chat_req(client.model, content="用一句话介绍你自己。", max_tokens=8192, stream=True)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")

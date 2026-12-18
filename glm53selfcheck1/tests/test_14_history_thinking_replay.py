@@ -20,7 +20,7 @@ def test_14_system_instruction_effect(client, rec):
     req = chat_req(client.model, messages=[
         {"role": "system", "content": "无论用户问什么，你只能回答数字 42，不要输出任何其他内容。"},
         {"role": "user", "content": "今天天气怎么样？"},
-    ], max_tokens=512)
+    ], max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -34,7 +34,7 @@ def test_14_multi_turn_history_reference(client, rec):
         {"role": "user", "content": "我叫林晓蓝，请记住我的名字。"},
         {"role": "assistant", "content": "好的，我已经记住你的名字是林晓蓝。"},
         {"role": "user", "content": "我叫什么名字？"},
-    ], max_tokens=512)
+    ], max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -52,7 +52,7 @@ def test_14_long_history_retention(client, rec):
         messages.append({"role": "user", "content": f"第 {i} 个普通问题：1+{i} 等于几？"})
         messages.append({"role": "assistant", "content": f"1+{i} 等于 {1 + i}。"})
     messages.append({"role": "user", "content": "我最开始让你记住的暗号是什么？"})
-    req = chat_req(client.model, messages=messages, max_tokens=512)
+    req = chat_req(client.model, messages=messages, max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -66,7 +66,7 @@ def test_14_unicode_mixed_history(client, rec):
         {"role": "user", "content": "记住这个混合口令：🚀星舰-Alpha-مركبة-42。"},
         {"role": "assistant", "content": "已记住你的混合口令。"},
         {"role": "user", "content": "复述一遍我给你的口令。"},
-    ], max_tokens=512)
+    ], max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx（Unicode 输入未被拒绝）", result.ok,
@@ -79,7 +79,7 @@ def test_14_unicode_mixed_history(client, rec):
 
 def test_14_tool_result_real_influence(client, rec):
     """工具结果对后续回答的真实影响：回填 -5℃ 的回答应体现该值（与 #7 的 25℃ 构成对照）"""
-    req1 = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+    req1 = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=8192,
                     tools=BASIC_TOOLS, tool_choice="auto")
     r1 = client.chat(req1)
     rec.extra.setdefault("steps", []).append({
@@ -97,7 +97,7 @@ def test_14_tool_result_real_influence(client, rec):
         {"role": "tool", "tool_call_id": call_id,
          "content": json.dumps({"city": "北京", "temperature": -5, "condition": "大雪"}, ensure_ascii=False)},
     ]
-    req2 = chat_req(client.model, messages=messages, max_tokens=2048, tools=BASIC_TOOLS)
+    req2 = chat_req(client.model, messages=messages, max_tokens=8192, tools=BASIC_TOOLS)
     r2 = client.chat(req2)
     rec.extra["steps"].append({
         "step": 2, "request": req2, "status": r2.status_code,
@@ -116,7 +116,7 @@ def test_14_clear_thinking_default_true(client, rec):
         {"role": "assistant", "content": "鸡 23 只，兔 12 只。",
          "reasoning_content": "设鸡 x 兔 y：x+y=35，2x+4y=94，解得 x=23，y=12。"},
         {"role": "user", "content": "再确认一下答案。"},
-    ], max_tokens=1024)
+    ], max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx（默认 clear_thinking=true 接受）", result.ok,
@@ -131,7 +131,7 @@ def test_14_clear_thinking_false_preserved(client, rec):
         {"role": "assistant", "content": "鸡 23 只，兔 12 只。",
          "reasoning_content": "设鸡 x 兔 y：x+y=35，2x+4y=94，解得 x=23，y=12。"},
         {"role": "user", "content": "再验证一遍。"},
-    ], max_tokens=2048, thinking={"type": "enabled", "clear_thinking": False})
+    ], max_tokens=8192, thinking={"type": "enabled", "clear_thinking": False})
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx（Preserved Thinking 回填接受）", result.ok,
@@ -188,7 +188,7 @@ def test_14_responses_history_replay(responses_client, rec):
     """Responses instructions/input[] 原生输出项回填：前一轮 output 项入列后仍能引用首轮信息"""
     req1 = {"model": responses_client.model,
             "instructions": "你是乐于助人的助手。",
-            "input": "请记住暗号：蓝鲸-731，之后我会问你。", "max_output_tokens": 512}
+            "input": "请记住暗号：蓝鲸-731，之后我会问你。", "max_output_tokens": 8192}
     r1 = responses_client.chat(req1)
     rec.extra.setdefault("steps", []).append({
         "step": 1, "request": req1, "status": r1.status_code,
@@ -199,7 +199,7 @@ def test_14_responses_history_replay(responses_client, rec):
     input2 = [{"role": "user", "content": "请记住暗号：蓝鲸-731，之后我会问你。"}]
     input2 += output1
     input2.append({"role": "user", "content": "我最开始让你记住的暗号是什么？"})
-    req2 = {"model": responses_client.model, "input": input2, "max_output_tokens": 512}
+    req2 = {"model": responses_client.model, "input": input2, "max_output_tokens": 8192}
     r2 = responses_client.chat(req2)
     rec.extra["steps"].append({
         "step": 2, "request": req2, "status": r2.status_code,
@@ -215,7 +215,7 @@ def test_14_store_previous_response_id(responses_client, rec):
     """store/previous_response_id 真实续接：第二轮仅凭 previous_response_id 引用首轮信息"""
     req1 = {"model": responses_client.model,
             "input": "请记住暗号：蓝鲸-731，之后我会问你。",
-            "max_output_tokens": 512, "store": True}
+            "max_output_tokens": 8192, "store": True}
     r1 = responses_client.chat(req1)
     rec.extra.setdefault("steps", []).append({
         "step": 1, "request": req1, "status": r1.status_code,
@@ -225,7 +225,7 @@ def test_14_store_previous_response_id(responses_client, rec):
     rec.expect("首轮 response.id 非空", bool(rid), f"id={rid!r}")
     req2 = {"model": responses_client.model,
             "input": "我最开始让你记住的暗号是什么？",
-            "max_output_tokens": 512, "previous_response_id": rid}
+            "max_output_tokens": 8192, "previous_response_id": rid}
     r2 = responses_client.chat(req2)
     rec.extra["steps"].append({
         "step": 2, "request": req2, "status": r2.status_code,
@@ -269,7 +269,7 @@ def test_14_messages_thinking_blocks(messages_client, rec):
         {"role": "assistant", "content": content1},
         {"role": "user", "content": "再验证一遍。"},
     ]
-    req2 = {"model": messages_client.model, "max_tokens": 2048,
+    req2 = {"model": messages_client.model, "max_tokens": 8192,
             "thinking": {"type": "enabled", "budget_tokens": 1024},
             "messages": messages2}
     r2 = messages_client.chat(req2)

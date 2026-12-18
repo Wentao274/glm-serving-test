@@ -35,7 +35,7 @@ def _last_usage_chunk(raw: str) -> dict | None:
 
 def test_05_stream_state_machine(client, rec):
     """完整流：delta 序列（容忍空增量）、finish_reason、[DONE] 终结、无流内 error"""
-    req = chat_req(client.model, content="用两句话介绍上海。", max_tokens=1024, stream=True)
+    req = chat_req(client.model, content="用两句话介绍上海。", max_tokens=8192, stream=True)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -84,7 +84,7 @@ def test_05_stream_budget_exhausted(client, rec):
 
 def test_05_tool_stream_default_false(client, rec):
     """tool_stream 省略（默认 false）：流式工具调用重组后 ID/name/arguments 合法"""
-    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=8192,
                    tools=BASIC_TOOLS, tool_choice="auto", stream=True)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -102,7 +102,7 @@ def test_05_tool_stream_default_false(client, rec):
 
 def test_05_tool_stream_true_reassembly(client, rec):
     """tool_stream=true：分片 tool_calls 正确重组（调用 ID、索引、name、arguments JSON）"""
-    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=8192,
                    tools=BASIC_TOOLS, tool_choice="auto", stream=True, tool_stream=True)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
@@ -158,7 +158,7 @@ def test_05_stream_error_not_masked_by_200(client, rec):
 def test_05_responses_stream_events(responses_client, rec):
     """Responses 流式状态机：创建/正文增量/completed 终态，计量位于 completed 事件的 response.usage，无 failed"""
     req = {"model": responses_client.model, "input": "用两句话介绍上海。",
-           "max_output_tokens": 1024, "stream": True}
+           "max_output_tokens": 8192, "stream": True}
     result = responses_client.chat(req)
     rec.attach_result(req, result, responses_client.url, responses_client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")
@@ -178,7 +178,7 @@ def test_05_responses_stream_events(responses_client, rec):
 
 def test_05_messages_stream_events(messages_client, rec):
     """Messages 流式状态机：完整事件序列，计量位于 message_delta，无 error 事件"""
-    req = {"model": messages_client.model, "max_tokens": 1024, "stream": True,
+    req = {"model": messages_client.model, "max_tokens": 8192, "stream": True,
            "messages": [{"role": "user", "content": "用两句话介绍上海。"}]}
     result = messages_client.chat(req)
     rec.attach_result(req, result, messages_client.url, messages_client.masked_headers())

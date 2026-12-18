@@ -27,7 +27,7 @@ def _expect_ok_answer(rec, result, label: str) -> None:
 
 def test_04_do_sample_default_true(client, rec):
     """do_sample 省略（默认 true）：temperature=1 下两次请求输出应有差异（soft，概率性证据）"""
-    req = chat_req(client.model, content=_Q, max_tokens=1024, temperature=1.0)
+    req = chat_req(client.model, content=_Q, max_tokens=8192, temperature=1.0)
     r1 = client.chat(req)
     rec.attach_result(req, r1, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, r1, "第一次")
@@ -41,7 +41,7 @@ def test_04_do_sample_default_true(client, rec):
 
 def test_04_do_sample_false_greedy(client, rec):
     """do_sample=false：贪心解码两次输出完全一致"""
-    req = chat_req(client.model, content=_Q, max_tokens=1024, do_sample=False)
+    req = chat_req(client.model, content=_Q, max_tokens=8192, do_sample=False)
     r1 = client.chat(req)
     r2 = client.chat(req)
     rec.attach_result(req, r2, client.chat_completions_url, client.masked_headers())
@@ -147,7 +147,7 @@ def test_04_stop_word_takes_effect(client, rec):
     """stop 停止词生效：输出在停止词前截断，finish_reason=stop 且内容不含停止词"""
     req = chat_req(client.model,
                    content="请分三段介绍北京，每段之间用空行分隔。",
-                   max_tokens=1024, stop=["\n\n"])
+                   max_tokens=8192, stop=["\n\n"])
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("stop 请求 HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")

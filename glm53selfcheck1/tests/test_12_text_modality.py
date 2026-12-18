@@ -19,7 +19,7 @@ _TINY_PNG_B64 = (
 def test_12_text_modality_positive(client, rec):
     """文本模态正例：纯文本输入（含中英混合）返回有效回答"""
     req = chat_req(client.model, content="请用中文回答：GLM 模型的文本处理能力包括哪些？一句话即可。",
-                   max_tokens=512)
+                   max_tokens=8192)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     rec.expect("HTTP 2xx", result.ok, f"status={result.status_code} err={result.error}")

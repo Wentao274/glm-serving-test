@@ -108,7 +108,7 @@ def test_03_effort_with_sampling(client, rec):
 
 def test_03_effort_with_tools(client, rec):
     """effort=low 与工具组合：工具调用结构合法或给出有效回答"""
-    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=2048,
+    req = chat_req(client.model, content="北京今天天气怎么样？", max_tokens=8192,
                    reasoning_effort="low", tools=BASIC_TOOLS, tool_choice="auto")
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
