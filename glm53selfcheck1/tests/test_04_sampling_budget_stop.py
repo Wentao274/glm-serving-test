@@ -163,7 +163,7 @@ def test_04_stop_word_takes_effect(client, rec):
 
 def test_04_stop_max_four_accepted(client, rec):
     """stop 为字符串数组、最多 4 个停止词：4 个接受"""
-    req = chat_req(client.model, content=_Q, max_tokens=1024, stop=["甲", "乙", "丙", "丁"])
+    req = chat_req(client.model, content=_Q, max_tokens=8192, stop=["甲", "乙", "丙", "丁"])
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, result, "stop×4")
@@ -191,7 +191,7 @@ def test_04_stop_string_type_probe(client, rec):
 
 def test_04_conflicting_do_sample_and_temperature(client, rec):
     """冲突组合：do_sample=false + temperature=1.0（忽略采样而非报错）"""
-    req = chat_req(client.model, content=_Q, max_tokens=1024, do_sample=False, temperature=1.0)
+    req = chat_req(client.model, content=_Q, max_tokens=8192, do_sample=False, temperature=1.0)
     result = client.chat(req)
     rec.attach_result(req, result, client.chat_completions_url, client.masked_headers())
     _expect_ok_answer(rec, result, "do_sample=false+temperature=1.0")
